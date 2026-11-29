@@ -19,6 +19,7 @@ function setup(tools = [experimental, stable]) {
   const types = new Map<number, number>();
   const listeners = new Map<number, Set<(value: any) => void>>();
   const writes: Array<[number, string]> = [];
+  const failedWrites = new Set<number>();
   const launchWrites: number[] = [];
   const exports: any = {};
   runInNewContext(compiled, {
@@ -46,6 +47,7 @@ function setup(tools = [experimental, stable]) {
           },
           SpecifyCompatTool: async (appid: number, name: string) => {
             writes.push([appid, name]);
+            if (failedWrites.has(appid)) throw new Error("Steam write failed");
             const current = details.get(appid);
             current.strCompatToolName = name || stable;
             current.nCompatToolPriority = name ? 250 : 0;
@@ -61,7 +63,7 @@ function setup(tools = [experimental, stable]) {
     details.set(appid, { strCompatToolName: tool, nCompatToolPriority: priority });
     return { appid: String(appid) };
   }
-  return { api: exports as typeof import("../src/lib/steamCompat.ts"), game, writes, launchWrites };
+  return { api: exports as typeof import("../src/lib/steamCompat.ts"), game, writes, launchWrites, failedWrites };
 }
 
 test("global Follow Steam leaves new games and existing overrides alone, while adding the launch wrapper", async () => {
@@ -148,4 +150,19 @@ test("named defaults still migrate matching pins and honor Apply to New Games", 
   await api.migrateWindowsCompatTool(["1"], stable, experimental);
   await api.sweepInstalledGames([game(2)]);
   assert.deepEqual(writes, [[1, experimental]]);
+});
+
+test("migration reports failed game writes and retries only those games", async () => {
+  const { api, game, writes, failedWrites } = setup();
+  game(1, stable, 250);
+  game(2, stable, 250);
+  game(3, "steamlinuxruntime", 250);
+  failedWrites.add(2);
+  const failed = await api.migrateWindowsCompatTool(["1", "2", "3"], stable, experimental);
+  assert.deepEqual(Array.from(failed), ["2"]);
+  assert.equal(writes.filter(([appid]) => appid === 2).length, 3);
+  failedWrites.clear();
+  writes.length = 0;
+  assert.equal((await api.migrateWindowsCompatTool(failed, stable, experimental)).length, 0);
+  assert.deepEqual(writes, [[2, experimental]]);
 });
