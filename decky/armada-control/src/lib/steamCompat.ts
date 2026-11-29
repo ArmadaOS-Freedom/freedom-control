@@ -402,42 +402,44 @@ export async function migrateWindowsCompatTool(
   oldTool: string,
   newTool: string,
   pinnedAppids?: string[] | null,
-): Promise<void> {
-  if (!oldTool || oldTool === newTool) return;
+): Promise<string[]> {
+  if (!oldTool || oldTool === newTool) return [];
+  const pinned = pinnedAppids ? new Set(pinnedAppids.map(String)) : null;
+  const candidates = pinned ? appids.filter((appid) => pinned.has(appid)) : appids;
   if (newTool !== FOLLOW_STEAM_COMPAT) {
     const protonTools = await getProtonTools();
-    if (!protonTools.some((tool) => tool.id === newTool)) return;
+    if (!protonTools.some((tool) => tool.id === newTool)) return candidates;
   }
   setWindowsCompatTool(newTool);
-  const pinned = pinnedAppids ? new Set(pinnedAppids.map(String)) : null;
+  const migrate = async (appid: string): Promise<boolean> => {
+    const type = await resolveOverviewType(appid);
+    if (type === null) return false;
+    if (!isManagedType(type)) return true;
+    const details = await resolveDetails(appid);
+    if (!details) return false;
+    const priority = Number(details.nCompatToolPriority || 0);
+    if (pinned) return priority >= 250 || await repinToTool(appid, newTool);
+    const currentTool = String(details.strCompatToolName || "");
+    if (oldTool === FOLLOW_STEAM_COMPAT) {
+      if (priority >= 250 || await resolveCompatRoute(currentTool) !== "windows") return true;
+    } else if (priority < 250 || currentTool !== oldTool) {
+      return true;
+    }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (await applyCompatDefaultForRoute(appid, "windows")) return true;
+    }
+    return false;
+  };
+  const failed = new Set<string>();
   let next = 0;
   const worker = async () => {
-    while (next < appids.length) {
-      const appid = appids[next++];
-      if (pinned && !pinned.has(appid)) continue;
-      const type = await resolveOverviewType(appid);
-      if (!isManagedType(type)) continue;
-      const details = await resolveDetails(appid);
-      if (!details) continue;
-      const priority = Number(details.nCompatToolPriority || 0);
-      if (pinned) {
-        // A pin the client can resolve means the stored record is stale.
-        if (priority >= 250) continue;
-        await repinToTool(appid, newTool);
-        continue;
-      }
-      const currentTool = String(details.strCompatToolName || "");
-      if (oldTool === FOLLOW_STEAM_COMPAT) {
-        if (priority >= 250 || await resolveCompatRoute(currentTool) !== "windows") continue;
-      } else if (priority < 250 || currentTool !== oldTool) {
-        continue;
-      }
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (await applyCompatDefaultForRoute(appid, "windows")) break;
-      }
+    while (next < candidates.length) {
+      const appid = candidates[next++];
+      if (!await migrate(appid).catch(() => false)) failed.add(appid);
     }
   };
-  await Promise.all(Array.from({ length: Math.min(10, appids.length) }, worker));
+  await Promise.all(Array.from({ length: Math.min(10, candidates.length) }, worker));
+  return candidates.filter((appid) => failed.has(appid));
 }
 
 export async function resetCompatToolToDefault(appid: string, pinnedAppids?: string[] | null): Promise<string> {

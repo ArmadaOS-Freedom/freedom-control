@@ -26,6 +26,8 @@ export const en = {
   "updates.active": "active",
   "updates.remove": "Remove",
   "updates.selected": "Selected {name}. Restart Game Mode before launching games.",
+  "updates.migrationIncomplete": "Default saved. Could not switch {count} existing game mappings.",
+  "updates.retryMigration": "Retry failed game mappings",
   "updates.currentSelection": "Current selections",
   "updates.currentDriver": "Preferred driver",
   "updates.currentCompat": "Preferred compatibility layer",

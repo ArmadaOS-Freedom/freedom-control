@@ -38,6 +38,7 @@ TURNIP_DIR = HOME / ".local/share/armada/turnip"
 SYSTEM_COMPAT_DIR = pathlib.Path("/usr/share/steam/compatibilitytools.d")
 COMPAT_DIR = HOME / ".local/share/Steam/compatibilitytools.d"
 USER_PREFIX = "user:"
+STORE_LOCK_NAME = ".armada-control-update.lock"
 MAX_CATALOG_BYTES = 512 * 1024
 MAX_PACKAGE_BYTES = 16 * 1024 * 1024 * 1024
 MAX_FILES = 100000
@@ -60,7 +61,7 @@ class UpdateError(RuntimeError):
 
 
 def _safe_id(value):
-    return isinstance(value, str) and value not in (".", "..") and not value.startswith(".__armada_control_update__") and bool(value) and len(value) <= 96 and all(
+    return isinstance(value, str) and value.lower() not in (".", "..", STORE_LOCK_NAME) and not value.startswith(".__armada_control_update__") and bool(value) and len(value) <= 96 and all(
         c.isalnum() or c in "._-" for c in value
     )
 
@@ -129,7 +130,7 @@ def _installation_lock(path):
         if fcntl is None:
             yield
             return
-        lock_path = store / ".armada-control-update.lock"
+        lock_path = store / STORE_LOCK_NAME
         descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX)
@@ -245,6 +246,7 @@ def _manifest_tool_id(directory):
             text = (directory / filename).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
+        text = re.sub(r'"(?:[^"\\]|\\.)*"|//[^\r\n]*', lambda token: " " if token[0].startswith("//") else token[0], text)
         match = re.search(r'"compat_tools"\s*\{\s*"([^"\r\n]+)"\s*\{', text, re.I)
         if match and _safe_id(match.group(1)):
             return match.group(1)

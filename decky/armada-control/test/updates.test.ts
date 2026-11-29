@@ -49,6 +49,7 @@ test("local update buttons keep selection and deletion recovery from overlapping
   let installedRelease;
   let inventoryReads = 0;
   let localReads = 0;
+  const migrated = [];
   let finishSave;
   let finishRecovery;
   const savePending = new Promise((resolve) => { finishSave = resolve; });
@@ -71,7 +72,10 @@ test("local update buttons keep selection and deletion recovery from overlapping
     },
     "react/jsx-runtime": { jsx, jsxs: jsx },
     "../backend": {
-      saveTweaks(tweaks) { savedTweaks = tweaks; return savePending; },
+      saveTweaks(tweaks) {
+        savedTweaks = tweaks;
+        return tweaks.global.windowsCompatTool ? Promise.resolve({ tweaks }) : savePending;
+      },
       async deleteLocalUpdate(_kind, id) {
         removalAttempt = id;
         if (failRemoval) {
@@ -83,10 +87,21 @@ test("local update buttons keep selection and deletion recovery from overlapping
       async installUpdate(id, releaseKey) { installedId = id; installedRelease = releaseKey; return onlineDriver; },
       async getUpdates() { return catalog; },
       async getLocalUpdates() { localReads += 1; return drivers; },
+      async getInstalledGames() { return [{ appid: "1" }, { appid: "2" }, { appid: "3", nonSteam: true }]; },
+      async saveCompatApplied() {},
     },
     "../components/ArmadaModalRoot": {},
     "../i18n": { t: (key) => key },
-    "../lib/steamCompat": { setWindowsCompatTool() {} },
+    "../lib/steamCompat": {
+      async getProtonTools() { return [{ id: "old-tool" }, { id: "new-tool" }]; },
+      defaultWindowsCompatTool() { return "old-tool"; },
+      handledGameAppids() { return []; },
+      setWindowsCompatTool() {},
+      async migrateWindowsCompatTool(appids, previous, target) {
+        migrated.push([Array.from(appids), previous, target]);
+        return migrated.length === 1 ? ["2"] : [];
+      },
+    },
   };
   const exports = {};
   runInNewContext(compiled, { exports, require: (name) => modules[name] });
@@ -141,6 +156,15 @@ test("local update buttons keep selection and deletion recovery from overlapping
   assert.equal(installedId, "driver-c");
   assert.equal(installedRelease, onlineDriver.releaseKey);
   assert.equal(inventoryReads, 2);
+
+  drivers.push({ id: "new-release", kind: "compatibility", label: "New Proton", selectionId: "new-tool", removable: true });
+  renderButtons().find((button) => button.children === "updates.select").onClick();
+  await new Promise(setImmediate);
+  assert.equal(config.tweaks.global.windowsCompatTool, "new-tool");
+  renderButtons().find((button) => button.children === "updates.retryMigration").onClick();
+  await new Promise(setImmediate);
+  assert.deepEqual(migrated, [[ ["1", "2"], "old-tool", "new-tool" ], [ ["2"], "old-tool", "new-tool" ]]);
+  assert.equal(renderButtons().some((button) => button.children === "updates.retryMigration"), false);
 });
 
 test("compatibility packages with flat archives publish under their catalog IDs", () => {
@@ -152,17 +176,28 @@ source, store = map(pathlib.Path, sys.argv[2:])
 module.HOME = store.parent
 module.os.geteuid = lambda: 1000
 source.mkdir(parents=True)
-(source / "compatibilitytool.vdf").write_text('"compat_tools" { "tool-one" {} }')
+(source / "compatibilitytool.vdf").write_text('"compat_tools" { "tool-one" // Internal name of this tool\\n{} }')
 store.mkdir()
 item = {"kind": "compatibility"}
 module._publish_package(source, store, "catalog-one", item, flat_root=True)
 module._publish_package(source, store, "catalog-two", item, flat_root=True)
 assert (store / "catalog-one" / "compatibilitytool.vdf").is_file()
 assert (store / "catalog-two" / "compatibilitytool.vdf").is_file()
+assert module._compat_tool_id(store / "catalog-one") == "tool-one"
 `, [join(temp, "unpacked"), join(temp, "store")]);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test("package IDs cannot replace the store lock", () => {
+  runPython(`
+import json
+entry = {"kind": "turnip", "url": "https://example.test/driver.zip"}
+ids = [module.STORE_LOCK_NAME, module.STORE_LOCK_NAME.upper(), "ordinary-driver"]
+catalog = module._catalog(json.dumps({"schema": 1, "updates": [dict(entry, id=value) for value in ids]}))
+assert [item["id"] for item in catalog["updates"]] == ["ordinary-driver"]
+`);
 });
 
 test("refreshed release identity must match before download and the privileged worker reports extraction", () => {
@@ -217,7 +252,7 @@ module.COMPAT_DIR = module.HOME / "tools"
 source = module.HOME / "Proton-A"
 source.mkdir()
 manifest = source / "compatibilitytool.vdf"
-manifest.write_text('"compat_tools" { "tool-a" {} }')
+manifest.write_text('"compat_tools" // Tools\\n{ "tool-a" // Internal tool name\\n{} }')
 source.chmod(0o555)
 item = {"kind": "compatibility"}
 target = module.COMPAT_DIR / source.name
@@ -227,7 +262,7 @@ try:
     assert module._compat_catalog_id(target) == "catalog-a"
     assert module._installed("compatibility", "catalog-a")
     assert not module._installed("compatibility", target.name)
-    manifest.write_text('"compat_tools" { "tool-b" {} }')
+    manifest.write_text('"compat_tools" { "tool-b" // Another tool\\n{} }')
     try:
         module._publish_package(source, module.COMPAT_DIR, "catalog-b", item)
     except module.UpdateError as error:
@@ -235,7 +270,7 @@ try:
     else:
         raise AssertionError("different tool replaced the existing package")
     assert module._compat_tool_id(target) == "tool-a"
-    manifest.write_text('"compat_tools" { "tool-a" {} }\\n')
+    manifest.write_text('"compat_tools" { "tool-a" // Upgraded tool\\n{} }')
     module._publish_package(source, module.COMPAT_DIR, "catalog-a", item)
     assert (target / manifest.name).read_text() == manifest.read_text()
     result = module.delete_local("compatibility", "catalog-a")
@@ -374,10 +409,16 @@ assert [item["id"] for item in module._release_catalog()["updates"]] == ["Test-d
 });
 
 test("update downloads require HTTPS and reject traversal IDs", () => {
-  assert.match(source, /value not in \("\."\, "\.\."\)/);
-  assert.match(source, /url\.startswith\("https:\/\/"\)/);
   runPython(`
+import json
 from unittest.mock import patch
+entry = {"kind": "turnip", "url": "https://example.test/driver.zip"}
+catalog = module._catalog(json.dumps({"schema": 1, "updates": [
+    dict(entry, id="."), dict(entry, id=".."), dict(entry, id="../driver"),
+    dict(entry, id="insecure", url="http://example.test/driver.zip"),
+    dict(entry, id="driver"),
+]}))
+assert [item["id"] for item in catalog["updates"]] == ["driver"]
 with patch.object(module.urllib.request, "build_opener") as opener:
     try:
         module._fetch("http://example.test/catalog.json")

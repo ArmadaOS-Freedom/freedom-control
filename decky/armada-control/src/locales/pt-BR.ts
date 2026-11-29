@@ -28,6 +28,8 @@ export const ptBR = {
   "updates.active": "ativo",
   "updates.remove": "Remover",
   "updates.selected": "{name} selecionado. Reinicie o Modo de Jogo antes de iniciar jogos.",
+  "updates.migrationIncomplete": "Padrão salvo. Não foi possível alterar a camada de compatibilidade de {count} jogos.",
+  "updates.retryMigration": "Tentar novamente nos jogos com falha",
   "updates.currentSelection": "Seleções atuais",
   "updates.currentDriver": "Driver preferido",
   "updates.currentCompat": "Camada de compatibilidade preferida",

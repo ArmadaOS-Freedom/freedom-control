@@ -28,6 +28,8 @@ export const zhCN = {
   "updates.active": "当前使用",
   "updates.remove": "删除",
   "updates.selected": "已选择 {name}。启动游戏前请重启游戏模式。",
+  "updates.migrationIncomplete": "已保存首选兼容层，仍有 {count} 个游戏的兼容层设置未能切换。",
+  "updates.retryMigration": "重试切换这些游戏",
   "updates.currentSelection": "当前首选项",
   "updates.currentDriver": "当前首选驱动",
   "updates.currentCompat": "当前首选兼容层",
