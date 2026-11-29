@@ -270,9 +270,7 @@ export function Compatibility({ config, setConfig, flushTweaks }: {
   const [compatTools, setCompatTools] = useState<CompatTool[]>([]);
   const [perGameTools, setPerGameTools] = useState<CompatTool[]>([]);
   const [currentTool, setCurrentTool] = useState("");
-  const [globalTool, setGlobalTool] = useState(
-    String(config.tweaks?.global?.windowsCompatTool || ""),
-  );
+  const globalTool = String(config.tweaks.global.windowsCompatTool || "");
   const resolvedDefaultTool = defaultWindowsCompatTool(
     compatTools, config.protonDefaults,
   );
@@ -338,7 +336,7 @@ export function Compatibility({ config, setConfig, flushTweaks }: {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [globalTool]);
   useEffect(() => {
     if (!game?.appid) {
       setCurrentTool("");
@@ -552,7 +550,6 @@ export function Compatibility({ config, setConfig, flushTweaks }: {
     setSwitchingDefault(true);
     try {
       const pinned = await pinnedToMissingTool();
-      setGlobalTool(name);
       setWindowsCompatTool(name);
       patchSettings({ windowsCompatTool: name });
       await migrateWindowsCompatTool(

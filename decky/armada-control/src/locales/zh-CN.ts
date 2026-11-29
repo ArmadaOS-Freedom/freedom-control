@@ -17,6 +17,8 @@ export const zhCN = {
   "updates.noUpdates": "当前还没有为此设备发布组件。",
   "updates.unavailable": "更新目录不可用",
   "updates.checkFailed": "无法检查更新。",
+  "updates.recoveryRequired": "请重新读取已保存的设置，再继续修改。",
+  "updates.retryRecovery": "重新读取设置",
   "updates.installed": "已安装 {name}。启动游戏前请重启游戏模式。",
   "updates.installedLabel": "已安装",
   "updates.scope": "Armada 兼容性",

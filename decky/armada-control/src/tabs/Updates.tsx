@@ -1,19 +1,37 @@
 import { ButtonItem, DialogBody, DialogButton, DialogFooter, Field, PanelSection, PanelSectionRow, showModal } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
-import { deleteLocalUpdate, getLocalUpdates, getUpdateProgress, getUpdates, installUpdate, refreshUpdates, restartGameMode, saveTweaks } from "../backend";
+import { deleteLocalUpdate, getCompatMappedAppids, getInstalledGames, getLocalUpdates, getUpdateProgress, getUpdates, installUpdate, refreshUpdates, restartGameMode, saveCompatApplied, saveTweaks } from "../backend";
 import { ArmadaModalRoot } from "../components/ArmadaModalRoot";
 import { t } from "../i18n";
-import { getProtonTools, setWindowsCompatTool } from "../lib/steamCompat";
+import { defaultWindowsCompatTool, FOLLOW_STEAM_COMPAT, getProtonTools, handledGameAppids, migrateWindowsCompatTool, setWindowsCompatTool } from "../lib/steamCompat";
 import type { Config, LocalUpdate, Tweaks, UpdateItem, UpdateProgress, UpdatesState } from "../types";
 
 function CompatRestartModal({ closeModal, name }: { closeModal?: () => void; name: string }) {
+  const pending = useRef(false);
+  const [restarting, setRestarting] = useState(false);
+  const [error, setError] = useState("");
+  const restart = async () => {
+    if (pending.current) return;
+    pending.current = true;
+    setRestarting(true);
+    setError("");
+    try {
+      await restartGameMode();
+    } catch (error) {
+      setError(t("compatibility.restartError", { error: String(error) }));
+      pending.current = false;
+      setRestarting(false);
+      return;
+    }
+    closeModal?.();
+  };
   return (
-    <ArmadaModalRoot onCancel={closeModal}>
-      <DialogBody>{t("updates.restartForCompatDiscovery", { name })}</DialogBody>
+    <ArmadaModalRoot onCancel={() => { if (!pending.current) closeModal?.(); }}>
+      <DialogBody>{t("updates.restartForCompatDiscovery", { name })}{error ? <Field label={error} /> : null}</DialogBody>
       <DialogFooter className="armada-control-dialog-footer">
-        <DialogButton onClick={() => { closeModal?.(); void restartGameMode(); }}>{t("compatibility.restartGameMode")}</DialogButton>
+        <DialogButton disabled={restarting} onClick={() => { void restart(); }}>{t("compatibility.restartGameMode")}</DialogButton>
         <span className="armada-control-dialog-divider" />
-        <DialogButton onClick={closeModal}>{t("common.later")}</DialogButton>
+        <DialogButton disabled={restarting} onClick={closeModal}>{t("common.later")}</DialogButton>
       </DialogFooter>
     </ArmadaModalRoot>
   );
@@ -100,25 +118,36 @@ export function Updates({ config, applySavedTweaks, withSavedTweaks, refreshDriv
     localActionPending.current = true;
     setBusy(`select:${item.id}`);
     const field = item.kind === "turnip" ? "turnipDriver" : "windowsCompatTool";
-    const driverId = item.id.startsWith("user:") ? item.id.slice("user:".length) : item.id;
-    const driver = item.kind === "turnip" ? (driverId === "stable" ? undefined : driverId) : undefined;
-    const selectionId = item.kind === "compatibility" ? item.selectionId || item.installedId || item.id : driver;
+    const selectionId = item.kind === "compatibility" ? item.selectionId || item.installedId || item.id : item.id;
     setMessage("");
     try {
+      const tools = item.kind === "compatibility" ? await getProtonTools(true) : [];
+      if (item.kind === "compatibility" && !tools.some((tool) => tool.id === selectionId)) {
+        showModal(<CompatRestartModal name={item.label} />);
+        return;
+      }
       await withSavedTweaks(async (tweaks) => {
-        const saved = await saveTweaks({ ...tweaks, global: { ...tweaks.global, [field]: selectionId } });
+        const global = { ...tweaks.global, [field]: selectionId };
+        if (item.kind === "turnip" && selectionId === "stable") delete global.turnipDriver;
+        const compat = item.kind === "compatibility";
+        const previous = compat ? tweaks.global.windowsCompatTool || defaultWindowsCompatTool(tools, config.protonDefaults) : "";
+        const previousMissing = previous && previous !== FOLLOW_STEAM_COMPAT && !tools.some((tool) => tool.id === previous);
+        const games = compat ? await getInstalledGames() : [];
+        const pinned = compat && previousMissing ? await getCompatMappedAppids(previous) : undefined;
+        const saved = await saveTweaks({ ...tweaks, global });
         applySavedTweaks(saved.tweaks);
-        if (item.kind === "compatibility") setWindowsCompatTool(saved.tweaks.global.windowsCompatTool || undefined);
+        if (compat) {
+          const next = saved.tweaks.global.windowsCompatTool || "";
+          setWindowsCompatTool(next);
+          await migrateWindowsCompatTool(games.filter((game) => !game.nonSteam).map((game) => game.appid), previous, next, pinned);
+          await saveCompatApplied(handledGameAppids()).catch(() => {});
+        }
       });
       if (item.kind === "turnip") {
         setMessage(t("updates.driverAppliesNextLaunch", { name: item.label }));
         return;
       }
       setMessage(t("updates.selected", { name: item.label }));
-      const tools = await getProtonTools(true);
-      if (typeof selectionId === "string" && !tools.some((tool) => tool.id === selectionId)) {
-        showModal(<CompatRestartModal name={item.label} />);
-      }
     } catch (error) {
       setMessage(String(error));
     } finally {
@@ -180,7 +209,7 @@ export function Updates({ config, applySavedTweaks, withSavedTweaks, refreshDriv
     setProgress({ id: item.id, phase: "checking", percent: 0, downloaded: 0, total: 0 });
     setMessage("");
     try {
-      const installed = await installUpdate(item.id);
+      const installed = await installUpdate(item.id, item.releaseKey);
       setProgress({ id: item.id, phase: "complete", percent: 100, downloaded: 0, total: 0 });
       await load();
       if (item.kind === "turnip") await refreshDriverInventory();
@@ -202,7 +231,7 @@ export function Updates({ config, applySavedTweaks, withSavedTweaks, refreshDriv
   };
   const selectedDriverId = config.tweaks.global.turnipDriver || "stable";
   const selectedCompatId = config.tweaks.global.windowsCompatTool || "";
-  const selectedDriver = local.find((item) => item.kind === "turnip" && item.id.replace(/^user:/, "") === selectedDriverId);
+  const selectedDriver = local.find((item) => item.kind === "turnip" && item.id === selectedDriverId);
   const selectedCompat = local.find((item) => item.kind === "compatibility" && (item.selectionId || item.installedId || item.id) === selectedCompatId);
   if (!state) return (
     <PanelSection title={t("updates.title")}>
@@ -256,7 +285,7 @@ export function Updates({ config, applySavedTweaks, withSavedTweaks, refreshDriv
               </PanelSectionRow>
               <PanelSectionRow>
                 <div className="armada-update-actions">
-                  <div className="armada-update-action"><ButtonItem childrenContainerWidth="max" disabled={!!busy || selectedDriverId === item.id.replace(/^user:/, "")} onClick={() => { void selectLocal(item); }}>{selectedDriverId === item.id.replace(/^user:/, "") ? t("updates.preferred") : t("updates.select")}</ButtonItem></div>
+                  <div className="armada-update-action"><ButtonItem childrenContainerWidth="max" disabled={!!busy || selectedDriverId === item.id} onClick={() => { void selectLocal(item); }}>{selectedDriverId === item.id ? t("updates.preferred") : t("updates.select")}</ButtonItem></div>
                   {item.removable ? <div className="armada-update-action"><ButtonItem childrenContainerWidth="max" disabled={!!busy} onClick={() => { void removeLocal(item); }}>{t("updates.remove")}</ButtonItem></div> : null}
                 </div>
               </PanelSectionRow>

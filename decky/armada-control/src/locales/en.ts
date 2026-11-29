@@ -15,6 +15,8 @@ export const en = {
   "updates.noUpdates": "No packages are published for this device yet.",
   "updates.unavailable": "Update catalog unavailable",
   "updates.checkFailed": "Could not check for updates.",
+  "updates.recoveryRequired": "Reload saved settings before making changes.",
+  "updates.retryRecovery": "Reload settings",
   "updates.installed": "Installed {name}. Restart Game Mode before launching games.",
   "updates.installedLabel": "installed",
   "updates.scope": "Armada compatibility",

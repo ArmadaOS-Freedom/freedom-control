@@ -17,6 +17,8 @@ export const ptPT = {
   "updates.noUpdates": "Ainda não existem pacotes publicados para este dispositivo.",
   "updates.unavailable": "Catálogo de atualizações indisponível",
   "updates.checkFailed": "Não foi possível procurar atualizações.",
+  "updates.recoveryRequired": "Recarregue as definições guardadas antes de fazer alterações.",
+  "updates.retryRecovery": "Recarregar definições",
   "updates.installed": "{name} instalado. Reinicie o Modo de Jogo antes de iniciar jogos.",
   "updates.installedLabel": "instalado",
   "updates.scope": "Compatibilidade Armada",

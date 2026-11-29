@@ -184,7 +184,7 @@ class TfPluginTests(unittest.TestCase):
                     mock.patch.object(updates, "COMPAT_DIR", store), \
                     mock.patch.object(updates.os, "geteuid", return_value=1000, create=True), \
                     mock.patch.object(self.main, "load_tweaks", return_value=selected_tweaks), \
-                    mock.patch.object(self.main, "local_selection_id", return_value="Steam-Key"), \
+                    mock.patch.object(self.main, "local_delete_identity", return_value=("installed", "Steam-Key")), \
                     mock.patch.object(self.main, "save_tweaks") as save, \
                     mock.patch.object(self.main, "delete_local", side_effect=updates.UpdateError("identity changed")):
                 for catalog, tool, restored in (
@@ -202,6 +202,34 @@ class TfPluginTests(unittest.TestCase):
                         self.assertEqual(save.call_args_list[0].args[0]["global"], {})
                         if restored:
                             self.assertEqual(save.call_args.args[0], selected_tweaks)
+
+    def test_delete_without_directory_resolves_unique_catalog_install(self):
+        from armada_control import updates
+
+        selected_tweaks = {"global": {"windowsCompatTool": "Steam-Key"}, "games": {}}
+        with tempfile.TemporaryDirectory() as temporary:
+            store = pathlib.Path(temporary) / "compatibilitytools.d"
+            for name in ("Proton-A", "Proton-B"):
+                package = store / name
+                package.mkdir(parents=True)
+                (package / "compatibilitytool.vdf").write_text('"compat_tools" { "Steam-Key" {} }')
+                (package / ".armada-control-update.json").write_text('{"catalogId":"catalog-a"}')
+            with mock.patch.object(updates, "HOME", store.parent), \
+                    mock.patch.object(updates, "COMPAT_DIR", store), \
+                    mock.patch.object(updates.os, "geteuid", return_value=1000, create=True), \
+                    mock.patch.object(self.main, "load_tweaks", return_value=selected_tweaks), \
+                    mock.patch.object(self.main, "save_tweaks") as save:
+                with self.assertRaisesRegex(updates.UpdateError, "unique installation"):
+                    self.call(self.plugin.delete_local_update, "compatibility", "catalog-a")
+                save.assert_not_called()
+                (store / "Proton-B" / ".armada-control-update.json").write_text('{"catalogId":"catalog-b"}')
+                result = self.call(self.plugin.delete_local_update, "compatibility", "catalog-a")
+                self.assertTrue(result["selectionCleared"])
+                self.assertEqual(result["installedId"], "Proton-A")
+                self.assertEqual(result["selectionId"], "Steam-Key")
+                self.assertFalse((store / "Proton-A").exists())
+                self.assertTrue((store / "Proton-B").exists())
+                save.assert_called_once_with({"global": {}, "games": {}})
 
     def test_every_rpc_runs_in_a_worker_thread(self):
         fake = FakeTf()

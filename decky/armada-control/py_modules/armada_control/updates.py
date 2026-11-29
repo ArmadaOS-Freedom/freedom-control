@@ -67,6 +67,8 @@ def _safe_id(value):
 
 def _urlopen(request, timeout):
     global _SSL_CONTEXT
+    if urllib.parse.urlsplit(request.full_url).scheme != "https":
+        raise UpdateError("update URL must use HTTPS")
     if _SSL_CONTEXT is None:
         cafile = None
         try:
@@ -170,6 +172,7 @@ def _catalog(raw):
     if not isinstance(entries, list):
         raise UpdateError("update catalog has no updates")
     clean = []
+    seen_ids = set()
     for entry in entries:
         if not isinstance(entry, dict):
             continue
@@ -182,6 +185,9 @@ def _catalog(raw):
             continue
         if not isinstance(sha256, str) or (sha256 and (len(sha256) != 64 or any(c not in "0123456789abcdefABCDEF" for c in sha256))):
             continue
+        if entry["id"] in seen_ids:
+            raise UpdateError(f"duplicate update ID: {entry['id']}")
+        seen_ids.add(entry["id"])
         clean.append({
             "id": entry["id"], "kind": kind,
             "label": str(entry.get("label") or entry["id"]),
@@ -205,18 +211,13 @@ def _installed(kind, item_id):
         return (store / item_id / "libvulkan_freedreno.so").is_file()
     if not isinstance(item_id, str) or not _safe_id(item_id):
         return False
-    for root in (COMPAT_DIR, SYSTEM_COMPAT_DIR):
-        direct = root / item_id
-        if any((direct / marker).is_file() for marker in ("compatibilitytool.vdf", "toolmanifest.vdf")):
-            return True
-        if root == COMPAT_DIR and root.is_dir():
-            for package_dir in root.iterdir():
-                try:
-                    if _valid_install(package_dir, "compatibility") and _compat_catalog_id(package_dir) == item_id:
-                        return True
-                except (OSError, ValueError):
-                    continue
-    return False
+    system_package = SYSTEM_COMPAT_DIR / item_id
+    if any((system_package / marker).is_file() for marker in ("compatibilitytool.vdf", "toolmanifest.vdf")):
+        return True
+    return COMPAT_DIR.is_dir() and any(
+        _valid_install(package_dir, "compatibility") and _compat_catalog_id(package_dir) == item_id
+        for package_dir in COMPAT_DIR.iterdir()
+    )
 
 
 def _local_item(kind, item_id, label, version, removable):
@@ -238,7 +239,7 @@ def _compat_catalog_id(directory):
         return directory.name
 
 
-def _compat_tool_id(directory):
+def _manifest_tool_id(directory):
     for filename in ("compatibilitytool.vdf", "toolmanifest.vdf"):
         try:
             text = (directory / filename).read_text(encoding="utf-8", errors="replace")
@@ -247,7 +248,11 @@ def _compat_tool_id(directory):
         match = re.search(r'"compat_tools"\s*\{\s*"([^"\r\n]+)"\s*\{', text, re.I)
         if match and _safe_id(match.group(1)):
             return match.group(1)
-    return directory.name
+    return None
+
+
+def _compat_tool_id(directory):
+    return _manifest_tool_id(directory) or directory.name
 
 
 def local():
@@ -258,6 +263,8 @@ def local():
             try:
                 info = json.loads(variant.read_text(encoding="utf-8"))
             except (OSError, ValueError):
+                info = {}
+            if not isinstance(info, dict):
                 info = {}
             if item_id == "stable" or (variant.parent / "icd.aarch64.json").is_file():
                 items.append(_local_item("turnip", item_id, str(info.get("label") or item_id), str(info.get("version") or ""), False))
@@ -297,74 +304,93 @@ def local():
     return items
 
 
-def delete_local(kind, item_id, installed_id=None):
+def _compat_delete_target(store, item_id, installed_id):
+    if not _safe_id(item_id) or (installed_id is not None and not _safe_id(installed_id)):
+        raise UpdateError("invalid compatibility package ID")
+    candidates = (store / installed_id,) if installed_id is not None else store.iterdir()
+    matches = [
+        target for target in candidates
+        if _safe_id(target.name) and not target.is_symlink() and target.is_dir()
+        and target.resolve().is_relative_to(store) and _compat_catalog_id(target) == item_id
+    ]
+    if len(matches) != 1:
+        raise UpdateError("compatibility package does not identify a unique installation")
+    return matches[0]
+
+
+def delete_local(kind, item_id, installed_id=None, expected_tool=None):
     if hasattr(os, "geteuid") and os.geteuid() == 0:
-        code = "import importlib.util,json,sys; s=importlib.util.spec_from_file_location('updates',sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(json.dumps(m.delete_local(sys.argv[2],sys.argv[3],sys.argv[4] or None)))"
-        return json.loads(_run_as_armada(code, __file__, kind, item_id, installed_id or ""))
+        code = "import importlib.util,json,sys; s=importlib.util.spec_from_file_location('updates',sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(json.dumps(m.delete_local(*json.loads(sys.argv[2]))))"
+        return json.loads(_run_as_armada(code, __file__, json.dumps([kind, item_id, installed_id, expected_tool])))
     selected_id = item_id
     if kind == "turnip" and isinstance(item_id, str) and item_id.startswith(USER_PREFIX):
         name = item_id[len(USER_PREFIX):]
         if not _safe_id(name):
             raise UpdateError("invalid driver id")
         store_path = TURNIP_DIR
-    elif kind == "compatibility" and _safe_id(installed_id or item_id):
-        name = installed_id or item_id
+    elif kind == "compatibility":
+        name = None
         store_path = COMPAT_DIR
     else:
         raise UpdateError("the built-in driver cannot be removed")
     store = _safe_store(store_path)
     with _installation_lock(store):
-        target = store / name
-        if kind == "compatibility" and installed_id is None and not target.exists():
-            target = next((candidate for candidate in store.iterdir() if _compat_catalog_id(candidate) == item_id), target)
+        if kind == "compatibility":
+            target = _compat_delete_target(store, item_id, installed_id)
             name = target.name
+        else:
+            target = store / name
         if target.is_symlink() or not target.is_dir() or not target.resolve().is_relative_to(store):
             raise UpdateError("package is not installed in its expected store")
         if not _safe_id(name):
             raise UpdateError("invalid installed package directory name")
-        if kind == "compatibility" and _compat_catalog_id(target) != item_id:
-            raise UpdateError("installed compatibility package does not match the selected catalog entry")
         if kind == "compatibility":
-            try:
-                selected_id = _compat_catalog_id(target)
-            except (OSError, ValueError):
-                selected_id = item_id
-        shutil.rmtree(target)
+            selected_id = _compat_tool_id(target)
+            if expected_tool is not None and selected_id != expected_tool:
+                raise UpdateError("installed Steam compatibility tool has changed")
+        _remove_package_tree(target)
     return {"kind": kind, "id": item_id, "selectionId": selected_id, "installedId": name, "removed": True}
 
 
-def local_selection_id(kind, item_id, installed_id=None):
-    if kind == "turnip" and isinstance(item_id, str) and item_id.startswith(USER_PREFIX):
-        return item_id[len(USER_PREFIX):]
-    if kind == "compatibility" and _safe_id(item_id):
+def local_delete_identity(kind, item_id, installed_id=None):
+    if kind == "compatibility":
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            code = "import importlib.util,json,sys; s=importlib.util.spec_from_file_location('updates',sys.argv[1]); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); print(json.dumps(m.local_delete_identity(*json.loads(sys.argv[2]))))"
+            return tuple(json.loads(_run_as_armada(code, __file__, json.dumps([kind, item_id, installed_id]))))
         store = _safe_store(COMPAT_DIR)
-        if installed_id and _safe_id(installed_id):
-            target = store / installed_id
-            if target.is_dir() and not target.is_symlink() and target.resolve().is_relative_to(store):
-                return _compat_tool_id(target)
-        direct = store / item_id
-        if direct.is_dir() and not direct.is_symlink():
-            return _compat_tool_id(direct)
-        for candidate in store.iterdir():
-            if candidate.is_dir() and not candidate.is_symlink() and _compat_catalog_id(candidate) == item_id:
-                return _compat_tool_id(candidate)
-    return item_id
+        if not store.is_dir():
+            raise UpdateError("compatibility store is not available")
+        with _installation_lock(store):
+            target = _compat_delete_target(store, item_id, installed_id)
+            return target.name, _compat_tool_id(target)
+    if kind != "turnip" or not isinstance(item_id, str) or not item_id.startswith(USER_PREFIX):
+        raise UpdateError("the built-in driver cannot be removed")
+    if not _safe_id(item_id.removeprefix(USER_PREFIX)):
+        raise UpdateError("invalid driver id")
+    return item_id, item_id
+
+
+def _release_key(item):
+    identity = [item[field] for field in ("id", "kind", "label", "version", "url", "sha256")]
+    return hashlib.sha256(json.dumps(identity).encode("utf-8")).hexdigest()
 
 
 def _state(catalog):
-    return [dict(item, installed=_installed(item["kind"], item["id"])) for item in catalog["updates"]]
+    return [dict(item, releaseKey=_release_key(item), installed=_installed(item["kind"], item["id"])) for item in catalog["updates"]]
 
 
 def _dedupe_updates(updates):
     unique = []
     seen = set()
+    seen_ids = set()
     for item in updates:
         digest = str(item.get("sha256") or "").lower()
         url = item.get("url", "")
         identity = (item["kind"], "sha256", digest) if digest else (item["kind"], "url", url)
-        if identity in seen:
+        if identity in seen or item["id"] in seen_ids:
             continue
         seen.add(identity)
+        seen_ids.add(item["id"])
         unique.append(item)
     return unique
 
@@ -629,6 +655,19 @@ def _package_root(directory, kind):
     raise UpdateError("update package does not contain its required runtime manifest")
 
 
+def _remove_package_tree(path):
+    if not path.exists() and not path.is_symlink():
+        return
+    if path.is_symlink() or not path.is_dir():
+        raise UpdateError("refusing to remove an unexpected package path")
+    for directory, _, _ in os.walk(path, followlinks=False):
+        entry = pathlib.Path(directory)
+        mode = stat.S_IMODE(entry.stat().st_mode)
+        if not mode & stat.S_IWUSR:
+            entry.chmod(mode | stat.S_IWUSR)
+    shutil.rmtree(path)
+
+
 def _publish_package(source, store_path, package_id, item, flat_root=False):
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         handoff = pathlib.Path(tempfile.mkdtemp(prefix="armada-update-handoff-"))
@@ -652,24 +691,28 @@ def _publish_package(source, store_path, package_id, item, flat_root=False):
         backup = store / (transaction + ".old")
         if destination.is_symlink():
             raise UpdateError("refusing to replace a symlinked package")
-        if destination.exists() and item["kind"] == "compatibility" and not any(
-            (destination / marker).is_file() for marker in ("toolmanifest.vdf", "compatibilitytool.vdf")
-        ):
+        if destination.exists() and item["kind"] == "compatibility" and not _valid_install(destination, "compatibility"):
             raise UpdateError("refusing to replace an unrelated compatibility tool directory")
-        if backup.exists() and not _valid_install(destination, item["kind"]):
-            if destination.exists():
-                shutil.rmtree(destination)
+        if not destination.exists() and _valid_install(backup, item["kind"]):
             backup.rename(destination)
-        elif backup.exists():
-            shutil.rmtree(backup)
-        shutil.rmtree(staging, ignore_errors=True)
         if item["kind"] == "compatibility":
             _validate_package_links(source)
+            if destination.exists():
+                tool_id = _manifest_tool_id(source)
+                if not tool_id or _manifest_tool_id(destination) != tool_id:
+                    raise UpdateError("refusing to replace a different or unidentified Steam compatibility tool")
+        _remove_package_tree(backup)
+        _remove_package_tree(staging)
         shutil.copytree(source, staging, symlinks=True)
         if item["kind"] == "compatibility":
-            (staging / ".armada-control-update.json").write_text(
-                json.dumps({"catalogId": package_id}) + "\n", encoding="utf-8"
-            )
+            mode = stat.S_IMODE(staging.stat().st_mode)
+            staging.chmod(mode | stat.S_IWUSR)
+            try:
+                metadata = staging / ".armada-control-update.json"
+                metadata.unlink(missing_ok=True)
+                metadata.write_text(json.dumps({"catalogId": package_id}) + "\n", encoding="utf-8")
+            finally:
+                staging.chmod(mode)
         moved_old = False
         try:
             if destination.exists():
@@ -680,7 +723,7 @@ def _publish_package(source, store_path, package_id, item, flat_root=False):
             if moved_old and backup.exists() and not destination.exists():
                 backup.rename(destination)
             raise
-        shutil.rmtree(backup, ignore_errors=True)
+        _remove_package_tree(backup)
     return package_name
 
 
@@ -691,7 +734,7 @@ def _valid_install(path, kind):
     return any((path / marker).is_file() for marker in markers)
 
 
-def _install_archive(archive, item):
+def _install_archive(archive, item, on_publish=None):
     with tempfile.TemporaryDirectory(prefix="armada-update-", dir=HOME) as work:
         unpacked = pathlib.Path(work) / "unpacked"
         unpacked.mkdir()
@@ -711,6 +754,8 @@ def _install_archive(archive, item):
                     meta = json.loads((source / "meta.json").read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     pass
+                if not isinstance(meta, dict):
+                    meta = {}
                 (source / "variant.json").write_text(json.dumps({
                     "label": item["label"],
                     "version": item["version"] or str(meta.get("version") or ""),
@@ -720,24 +765,27 @@ def _install_archive(archive, item):
             if not ((source / "compatibilitytool.vdf").is_file() or (source / "toolmanifest.vdf").is_file()):
                 raise UpdateError("compatibility package is missing its Steam tool manifest")
             destination_root = COMPAT_DIR
+        if on_publish is not None:
+            on_publish()
         package_name = _publish_package(source, destination_root, item["id"], item, flat_root=source == unpacked)
-        return {"id": item["id"], "installedId": package_name, "selectionId": _compat_tool_id(destination_root / package_name) if item["kind"] == "compatibility" else package_name, "kind": item["kind"], "label": item["label"], "version": item["version"], "installed": True}
+        selection_id = _compat_tool_id(destination_root / package_name) if item["kind"] == "compatibility" else USER_PREFIX + package_name
+        return dict(item, installedId=package_name, selectionId=selection_id, releaseKey=_release_key(item), installed=True)
 
 
-def install(item_id):
+def install(item_id, release_key):
     _set_progress(item_id, "checking", 0)
     try:
-        return _install(item_id)
-    except Exception as error:
+        return _install(item_id, release_key)
+    except Exception:
         _set_progress(item_id, "error", 0)
-        raise error
+        raise
 
 
-def _install(item_id):
+def _install(item_id, release_key):
     catalog = _catalog(_fetch(CATALOG_URL)) if CATALOG_URL else _release_catalog()
     item = next((entry for entry in catalog["updates"] if entry["id"] == item_id), None)
-    if item is None:
-        raise UpdateError("update is not in the catalog")
+    if item is None or _release_key(item) != release_key:
+        raise UpdateError("the selected release has changed; check for updates again")
     _set_progress(item_id, "downloading", 1)
     with tempfile.TemporaryDirectory(prefix="armada-update-") as work:
         archive = pathlib.Path(work) / "package.zip"
@@ -759,6 +807,7 @@ def _install(item_id):
                 _set_progress(item_id, "downloading", max(1, percent), total, expected)
         if item.get("sha256") and digest.hexdigest().lower() != item["sha256"]:
             raise UpdateError("update checksum mismatch")
+        _set_progress(item_id, "extracting", 92, total, expected)
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             handoff = pathlib.Path(tempfile.mkdtemp(prefix="armada-update-handoff-"))
             os.chmod(handoff, 0o755)
@@ -772,8 +821,6 @@ def _install(item_id):
                 shutil.rmtree(handoff, ignore_errors=True)
             _set_progress(item_id, "complete", 100, total, expected)
             return result
-        _set_progress(item_id, "extracting", 92, total, expected)
-        _set_progress(item_id, "installing", 97, total, expected)
-        result = _install_archive(archive, item)
+        result = _install_archive(archive, item, lambda: _set_progress(item_id, "installing", 97, total, expected))
     _set_progress(item_id, "complete", 100, total, expected)
     return result

@@ -18,7 +18,7 @@ export const saveCompatApplied = (appids: string[], protonDefault: string | null
 };
 export const getUpdates = () => call<[], UpdatesState>("get_updates");
 export const refreshUpdates = () => call<[], UpdatesState>("refresh_updates");
-export const installUpdate = (id: string) => call<[string], UpdateItem>("install_update", id);
+export const installUpdate = (id: string, releaseKey: string) => call<[string, string], UpdateItem>("install_update", id, releaseKey);
 export const getUpdateProgress = (id: string) => call<[string], UpdateProgress>("get_update_progress", id);
 export const getLocalUpdates = () => call<[], LocalUpdate[]>("get_local_updates");
 export const deleteLocalUpdate = (kind: LocalUpdate["kind"], id: string, installedId?: string) => call<[string, string, string?], { kind: string; id: string; selectionId?: string; selectionCleared?: boolean; installedId?: string; removed: boolean }>("delete_local_update", kind, id, installedId);

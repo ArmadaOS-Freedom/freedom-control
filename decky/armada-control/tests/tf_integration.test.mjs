@@ -130,7 +130,9 @@ const reactStubUrl = toModuleUrl(`
 `);
 
 const contentStubs = {
-  "@decky/ui": `export const Field = "Field";
+  "@decky/ui": `export const ButtonItem = "ButtonItem";
+export const Field = "Field";
+export const PanelSectionRow = "PanelSectionRow";
 export const PanelSection = "PanelSection";
 export const Tabs = "Tabs";`,
   "react/jsx-runtime": `export const Fragment = "Fragment";
@@ -256,16 +258,21 @@ assert.equal(recoveryHooks.states[1].tweaks, editedTweaks);
 assert.equal(recoveryHooks.states[3], true, "autosave stays paused while saved tweaks are unconfirmed");
 recoveryHooks.flushTweaks = async () => { throw new Error("stale tweaks must not be flushed"); };
 await assert.rejects(updateActions.withSavedTweaks(async () => assert.fail("action ran before recovery succeeded")), /recovery read failed/);
-const compatibilityActions = findAll(renderContent(), (node) => node.type === "Compatibility")[0].props;
-await assert.rejects(compatibilityActions.flushTweaks(editedTweaks), /recovery read failed/);
+const blockedTree = renderContent();
+assert.equal(tabsOf(blockedTree), undefined);
+const retry = findAll(blockedTree, (node) => node.type === "ButtonItem" && node.props.children === "updates.retryRecovery")[0];
+retry.props.onClick();
+await new Promise(setImmediate);
 assert.equal(recoveryHooks.states[3], true);
 assert.equal(recoveryReads, 3);
 recoveryFails = false;
-await updateActions.withSavedTweaks(async (tweaks) => assert.equal(tweaks, savedTweaks));
+retry.props.onClick();
+await new Promise(setImmediate);
 assert.equal(recoveryHooks.states[3], false, "autosave resumes after saved tweaks are reloaded");
 assert.equal(recoveryHooks.states[1].tweaks, savedTweaks);
 assert.equal(recoveryReads, 4);
 assert.equal(recoveryHooks.steamTool, "tool-b");
+assert.ok(tabsOf(renderContent()));
 
 // The optional pages follow the device flags, and TF stays before Advanced.
 const full = tabsOf(mountContent("en"));

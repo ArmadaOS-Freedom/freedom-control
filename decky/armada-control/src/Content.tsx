@@ -1,4 +1,4 @@
-import { Field, PanelSection, Tabs } from "@decky/ui";
+import { ButtonItem, Field, PanelSection, PanelSectionRow, Tabs } from "@decky/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { getConfig, getInstalledGames, savePowerConfig, saveTweaks } from "./backend";
@@ -36,6 +36,8 @@ export function Content() {
   const updateTweaksPending = useRef(false);
   const tweaksRecoveryRequired = useRef(false);
   const [pauseTweaksSave, setPauseTweaksSave] = useState(false);
+  const [recovering, setRecovering] = useState(false);
+  const [recoveryError, setRecoveryError] = useState("");
   const installedGamesRequested = useRef(false);
   const load = useCallback(async () => {
     try {
@@ -110,6 +112,20 @@ export function Content() {
   const flushTweaks = (tweaks: Tweaks) => (
     tweaksRecoveryRequired.current ? recoverTweaks() : persistTweaks(tweaks)
   );
+  const retryRecovery = async () => {
+    if (updateTweaksPending.current) return;
+    updateTweaksPending.current = true;
+    setRecovering(true);
+    try {
+      await recoverTweaks();
+    } catch (error) {
+      setRecoveryError(String(error));
+    } finally {
+      updateTweaksPending.current = false;
+      setPauseTweaksSave(tweaksRecoveryRequired.current);
+      setRecovering(false);
+    }
+  };
   const withSavedTweaks = async (action: (tweaks: Tweaks) => Promise<void>) => {
     if (updateTweaksPending.current) return;
     updateTweaksPending.current = true;
@@ -122,7 +138,8 @@ export function Content() {
         tweaksRecoveryRequired.current = true;
         try {
           await recoverTweaks();
-        } catch {
+        } catch (recoveryFailure) {
+          setRecoveryError(String(recoveryFailure));
         }
         throw error;
       }
@@ -139,6 +156,16 @@ export function Content() {
     const { turnipDrivers } = await getConfig();
     setConfig((current) => current ? { ...current, turnipDrivers } : current);
   };
+  if (tweaksRecoveryRequired.current) return (
+    <PanelSection title={t("updates.title")}>
+      <Field label={t("updates.recoveryRequired")} description={recoveryError} />
+      <PanelSectionRow>
+        <ButtonItem childrenContainerWidth="max" disabled={recovering} onClick={() => { void retryRecovery(); }}>
+          {t("updates.retryRecovery")}
+        </ButtonItem>
+      </PanelSectionRow>
+    </PanelSection>
+  );
   // The body keeps its automatic height for every page; the Touch page is a
   // normal-flow column that scrolls inside the Controller's own tab panel.
   const tabContent = (content: ReactNode) => (

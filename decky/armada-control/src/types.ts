@@ -60,6 +60,7 @@ export interface TurnipDriver {
 
 export interface UpdateItem {
   id: string;
+  releaseKey: string;
   kind: "turnip" | "compatibility";
   label: string;
   version: string;

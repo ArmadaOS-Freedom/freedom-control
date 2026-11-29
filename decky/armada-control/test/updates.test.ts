@@ -37,15 +37,16 @@ test("local update buttons keep selection and deletion recovery from overlapping
   const drivers = ["driver-a", "driver-b"].map((id) => ({
     id: `user:${id}`, kind: "turnip", label: id, removable: true,
   }));
-  const onlineDriver = { id: "driver-c", kind: "turnip", label: "driver-c", installed: false };
+  const onlineDriver = { id: "driver-c", releaseKey: "selected-release", kind: "turnip", label: "driver-c", installed: false };
   const catalog = { ok: true, updates: [onlineDriver] };
   const hooks = [catalog, drivers];
   let hookIndex = 0;
-  let config = { tweaks: { global: { turnipDriver: "driver-a" }, games: {} } };
+  let config = { tweaks: { global: { turnipDriver: "user:driver-a" }, games: {} } };
   let savedTweaks;
   let removalAttempt;
   let failRemoval = true;
   let installedId;
+  let installedRelease;
   let inventoryReads = 0;
   let localReads = 0;
   let finishSave;
@@ -79,7 +80,7 @@ test("local update buttons keep selection and deletion recovery from overlapping
         }
         return { selectionCleared: false, removed: true };
       },
-      async installUpdate(id) { installedId = id; return onlineDriver; },
+      async installUpdate(id, releaseKey) { installedId = id; installedRelease = releaseKey; return onlineDriver; },
       async getUpdates() { return catalog; },
       async getLocalUpdates() { localReads += 1; return drivers; },
     },
@@ -109,14 +110,14 @@ test("local update buttons keep selection and deletion recovery from overlapping
   };
   const initial = renderButtons();
   initial.find((button) => button.children === "updates.select").onClick();
-  assert.equal(savedTweaks.global.turnipDriver, "driver-b");
+  assert.equal(savedTweaks.global.turnipDriver, "user:driver-b");
   assert.ok(renderButtons().every((button) => button.disabled));
   initial.find((button) => button.children === "updates.remove").onClick();
   assert.equal(removalAttempt, undefined);
 
   finishSave({ tweaks: savedTweaks });
   await new Promise(setImmediate);
-  assert.equal(config.tweaks.global.turnipDriver, "driver-b");
+  assert.equal(config.tweaks.global.turnipDriver, "user:driver-b");
 
   const afterSave = renderButtons();
   afterSave.find((button) => button.children === "updates.remove").onClick();
@@ -124,10 +125,10 @@ test("local update buttons keep selection and deletion recovery from overlapping
   assert.equal(removalAttempt, "user:driver-a");
   assert.ok(renderButtons().every((button) => button.disabled));
   afterSave.find((button) => button.children === "updates.select").onClick();
-  assert.equal(savedTweaks.global.turnipDriver, "driver-b");
+  assert.equal(savedTweaks.global.turnipDriver, "user:driver-b");
   finishRecovery({ tweaks: savedTweaks });
   await new Promise(setImmediate);
-  assert.equal(config.tweaks.global.turnipDriver, "driver-b");
+  assert.equal(config.tweaks.global.turnipDriver, "user:driver-b");
   assert.equal(localReads, 1);
   assert.ok(renderButtons().some((button) => !button.disabled));
 
@@ -138,6 +139,7 @@ test("local update buttons keep selection and deletion recovery from overlapping
   renderButtons().find((button) => button.children === "updates.get").onClick();
   await new Promise(setImmediate);
   assert.equal(installedId, "driver-c");
+  assert.equal(installedRelease, onlineDriver.releaseKey);
   assert.equal(inventoryReads, 2);
 });
 
@@ -158,6 +160,91 @@ module._publish_package(source, store, "catalog-two", item, flat_root=True)
 assert (store / "catalog-one" / "compatibilitytool.vdf").is_file()
 assert (store / "catalog-two" / "compatibilitytool.vdf").is_file()
 `, [join(temp, "unpacked"), join(temp, "store")]);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test("refreshed release identity must match before download and the privileged worker reports extraction", () => {
+  runPython(`
+import io, json
+item = {"id": "Proton-A", "kind": "compatibility", "label": "Proton A", "version": "1",
+        "url": "https://example.test/Proton-A.tar.gz", "sha256": ""}
+catalog = {"schema": 1, "updates": [item]}
+module._release_catalog = lambda: catalog
+module.CATALOG_URL = ""
+key = module._release_key(item)
+class Download(io.BytesIO):
+    headers = {"Content-Length": "3"}
+def download(request, timeout):
+    assert request.full_url == item["url"]
+    return Download(b"tar")
+module._urlopen = download
+module.os.geteuid = lambda: 0
+def worker(code, path, archive, selected):
+    assert module.progress(item["id"])["phase"] == "extracting"
+    assert pathlib.Path(archive).read_bytes() == b"tar"
+    assert json.loads(selected) == item
+    return json.dumps({"selectionId": "steam-name"})
+module._run_as_armada = worker
+assert module.install(item["id"], key)["selectionId"] == "steam-name"
+assert module.progress(item["id"])["phase"] == "complete"
+catalog["updates"] = [dict(item, url="https://example.test/replacement.tar.gz")]
+try:
+    module.install(item["id"], key)
+except module.UpdateError as error:
+    assert "check for updates again" in str(error)
+else:
+    raise AssertionError("changed release was accepted")
+assert module.progress(item["id"])["phase"] == "error"
+try:
+    module._catalog(json.dumps({"schema": 1, "updates": [item, dict(item, kind="turnip")]}))
+except module.UpdateError as error:
+    assert "duplicate update ID" in str(error)
+else:
+    raise AssertionError("duplicate install ID was accepted")
+`);
+});
+
+test("read-only compatibility package can be installed, upgraded and removed without replacing a different Steam tool", { skip: platform() === "win32" }, () => {
+  const temp = mkdtempSync(join(tmpdir(), "armada-update-test-"));
+  try {
+    runPython(`
+import stat
+module.HOME = pathlib.Path(sys.argv[2])
+module.os.geteuid = lambda: 1000
+module.COMPAT_DIR = module.HOME / "tools"
+source = module.HOME / "Proton-A"
+source.mkdir()
+manifest = source / "compatibilitytool.vdf"
+manifest.write_text('"compat_tools" { "tool-a" {} }')
+source.chmod(0o555)
+item = {"kind": "compatibility"}
+target = module.COMPAT_DIR / source.name
+try:
+    module._publish_package(source, module.COMPAT_DIR, "catalog-a", item)
+    assert stat.S_IMODE(target.stat().st_mode) == 0o555
+    assert module._compat_catalog_id(target) == "catalog-a"
+    assert module._installed("compatibility", "catalog-a")
+    assert not module._installed("compatibility", target.name)
+    manifest.write_text('"compat_tools" { "tool-b" {} }')
+    try:
+        module._publish_package(source, module.COMPAT_DIR, "catalog-b", item)
+    except module.UpdateError as error:
+        assert "Steam compatibility tool" in str(error)
+    else:
+        raise AssertionError("different tool replaced the existing package")
+    assert module._compat_tool_id(target) == "tool-a"
+    manifest.write_text('"compat_tools" { "tool-a" {} }\\n')
+    module._publish_package(source, module.COMPAT_DIR, "catalog-a", item)
+    assert (target / manifest.name).read_text() == manifest.read_text()
+    result = module.delete_local("compatibility", "catalog-a")
+    assert result["selectionId"] == "tool-a" and not target.exists()
+finally:
+    source.chmod(0o755)
+    if target.exists():
+        target.chmod(0o755)
+`, [temp]);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -273,14 +360,33 @@ test("flushing tweaks waits for submitted writes and restores an unconfirmed sna
   assert.deepEqual(writes, [first, latest, unconfirmed, latest]);
 });
 
-test("update contract exposes only Armada Linux package kinds", () => {
-  assert.match(source, /kind not in \("turnip", "compatibility"\)/);
-  assert.doesNotMatch(source, /android/i);
+test("discovery offers Linux Turnip assets and skips Android and Wayland builds", () => {
+  runPython(`
+import json
+module.RELEASE_SOURCES = (("Test", "owner", "repo"),)
+module.PROTON_SOURCES = ()
+module._fetch_url = lambda *_: json.dumps([{"tag_name": "v1", "assets": [
+    {"name": name, "browser_download_url": "https://example.test/" + name}
+    for name in ("driver-Linux.zip", "driver-Android.zip", "driver-Linux-Wayland.zip")
+]}])
+assert [item["id"] for item in module._release_catalog()["updates"]] == ["Test-driver-Linux"]
+`);
 });
 
 test("update downloads require HTTPS and reject traversal IDs", () => {
   assert.match(source, /value not in \("\."\, "\.\."\)/);
   assert.match(source, /url\.startswith\("https:\/\/"\)/);
+  runPython(`
+from unittest.mock import patch
+with patch.object(module.urllib.request, "build_opener") as opener:
+    try:
+        module._fetch("http://example.test/catalog.json")
+    except module.UpdateError as error:
+        assert "HTTPS" in str(error)
+    else:
+        raise AssertionError("insecure catalog URL was accepted")
+    opener.assert_not_called()
+`);
 });
 
 test("Proton catalog uses DroidDeck ARM64 release sources and archive formats", () => {
@@ -327,9 +433,17 @@ compat.mkdir(parents=True)
 metadata = compat / ".armada-control-update.json"
 metadata.write_text("[]")
 assert module._compat_catalog_id(compat) == "Proton-A"
+assert module._installed("compatibility", "Proton-A")
 assert module._compat_tool_id(compat) == "Steam-Key"
 rows = [item for item in module.local() if item["kind"] == "compatibility"]
 assert rows == [{"id": "Proton-A", "kind": "compatibility", "label": "Custom", "version": "", "removable": True, "installedId": "Proton-A", "selectionId": "Steam-Key", "storeId": "user"}], rows
+metadata.write_text(json.dumps({"catalogId": "another-catalog"}))
+assert not module._installed("compatibility", "Proton-A")
+assert module._installed("compatibility", "another-catalog")
+stable = module.SYSTEM_TURNIP_DIR / "stable"
+stable.mkdir(parents=True)
+(stable / "variant.json").write_text("[]")
+assert {row["id"] for row in module.local()} == {"stable", "user:custom-driver", "another-catalog"}
 `, [temp]);
   } finally {
     rmSync(temp, { recursive: true, force: true });
@@ -400,7 +514,9 @@ package.mkdir(parents=True)
 (package / "compatibilitytool.vdf").write_text("manifest")
 (root / "unpacked" / "Sibling").mkdir()
 (root / "unpacked" / "Sibling" / "outside").write_text("outside")
-(package / "escape").symlink_to(root / "unpacked" / "Sibling" / "outside")
+(package / "inside").symlink_to("compatibilitytool.vdf")
+module._validate_package_links(package)
+(package / "escape").symlink_to("../Sibling/outside")
 try:
     module._validate_package_links(package)
 except module.UpdateError:

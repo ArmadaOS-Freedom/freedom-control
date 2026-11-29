@@ -361,7 +361,9 @@ const reactStubUrl = toModuleUrl(`
 `);
 
 const contentStubs = {
-  "@decky/ui": `export const Field = "Field";
+  "@decky/ui": `export const ButtonItem = "ButtonItem";
+export const Field = "Field";
+export const PanelSectionRow = "PanelSectionRow";
 export const PanelSection = "PanelSection";
 export const Tabs = "Tabs";`,
   "react/jsx-runtime": `export const Fragment = "Fragment";
