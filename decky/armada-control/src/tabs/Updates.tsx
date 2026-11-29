@@ -75,11 +75,19 @@ function updateSection(title: string, items: UpdateItem[], busy: string, progres
   );
 }
 
-export function Updates({ config, applySavedTweaks, withSavedTweaks, refreshDriverInventory }: {
+export type PendingCompatMigration = {
+  previous: string;
+  appids: string[];
+  pinned?: string[];
+};
+
+export function Updates({ config, applySavedTweaks, withSavedTweaks, refreshDriverInventory, pendingMigrations, setPendingMigrations }: {
   config: Config;
   applySavedTweaks: (tweaks: Tweaks) => void;
   withSavedTweaks: (action: (tweaks: Tweaks) => Promise<void>) => Promise<void>;
   refreshDriverInventory: () => Promise<void>;
+  pendingMigrations: PendingCompatMigration[];
+  setPendingMigrations: (pending: PendingCompatMigration[]) => void;
 }) {
   const [state, setState] = useState<UpdatesState | null>(null);
   const [local, setLocal] = useState<LocalUpdate[]>([]);
@@ -87,12 +95,6 @@ export function Updates({ config, applySavedTweaks, withSavedTweaks, refreshDriv
   const [message, setMessage] = useState("");
   const [loading, setLoading] = useState(true);
   const [progress, setProgress] = useState<UpdateProgress | null>(null);
-  const [pendingMigration, setPendingMigration] = useState<{
-    previous: string;
-    target: string;
-    appids: string[];
-    pinned?: string[];
-  } | null>(null);
   const localActionPending = useRef(false);
   const load = async (refresh = false) => {
     try {
@@ -137,29 +139,32 @@ export function Updates({ config, applySavedTweaks, withSavedTweaks, refreshDriv
         const global = { ...tweaks.global, [field]: selectionId };
         if (item.kind === "turnip" && selectionId === "stable") delete global.turnipDriver;
         const compat = item.kind === "compatibility";
-        const retry = compat && pendingMigration?.target === selectionId && tweaks.global.windowsCompatTool === selectionId
-          ? pendingMigration : null;
-        if (retry) {
-          const failed = await migrateWindowsCompatTool(retry.appids, retry.previous, retry.target, retry.pinned);
-          migrationIncomplete = failed.length > 0;
-          setPendingMigration(migrationIncomplete ? { ...retry, appids: failed } : null);
-          await saveCompatApplied(handledGameAppids()).catch(() => {});
+        if (!compat) {
+          const saved = await saveTweaks({ ...tweaks, global });
+          applySavedTweaks(saved.tweaks);
           return;
         }
-        const previous = compat ? tweaks.global.windowsCompatTool || defaultWindowsCompatTool(tools, config.protonDefaults) : "";
-        const previousMissing = previous && previous !== FOLLOW_STEAM_COMPAT && !tools.some((tool) => tool.id === previous);
-        const games = compat ? await getInstalledGames() : [];
-        const pinned = compat && previousMissing ? await getCompatMappedAppids(previous) : undefined;
-        const saved = await saveTweaks({ ...tweaks, global });
-        applySavedTweaks(saved.tweaks);
-        if (compat) {
-          const next = saved.tweaks.global.windowsCompatTool || "";
-          setWindowsCompatTool(next);
-          const failed = await migrateWindowsCompatTool(games.filter((game) => !game.nonSteam).map((game) => game.appid), previous, next, pinned);
-          migrationIncomplete = failed.length > 0;
-          setPendingMigration(migrationIncomplete ? { previous, target: next, appids: failed, pinned } : null);
-          await saveCompatApplied(handledGameAppids()).catch(() => {});
+        const batches = [...pendingMigrations];
+        if (tweaks.global.windowsCompatTool !== selectionId) {
+          const previous = tweaks.global.windowsCompatTool || defaultWindowsCompatTool(tools, config.protonDefaults);
+          const previousMissing = previous && previous !== FOLLOW_STEAM_COMPAT && !tools.some((tool) => tool.id === previous);
+          const pinned = previousMissing ? await getCompatMappedAppids(previous) : undefined;
+          const pendingAppids = new Set(batches.flatMap((batch) => batch.appids));
+          const games = await getInstalledGames();
+          const appids = games.filter((game) => !game.nonSteam && !pendingAppids.has(game.appid)).map((game) => game.appid);
+          batches.push({ previous, appids, pinned });
+          const saved = await saveTweaks({ ...tweaks, global });
+          applySavedTweaks(saved.tweaks);
         }
+        setWindowsCompatTool(selectionId);
+        const remaining: PendingCompatMigration[] = [];
+        for (const batch of batches) {
+          const appids = await migrateWindowsCompatTool(batch.appids, batch.previous, selectionId, batch.pinned);
+          if (appids.length) remaining.push({ ...batch, appids });
+        }
+        migrationIncomplete = remaining.length > 0;
+        setPendingMigrations(remaining);
+        await saveCompatApplied(handledGameAppids()).catch(() => {});
       });
       if (item.kind === "turnip") {
         setMessage(t("updates.driverAppliesNextLaunch", { name: item.label }));
@@ -251,7 +256,7 @@ export function Updates({ config, applySavedTweaks, withSavedTweaks, refreshDriv
   const selectedCompatId = config.tweaks.global.windowsCompatTool || "";
   const selectedDriver = local.find((item) => item.kind === "turnip" && item.id === selectedDriverId);
   const selectedCompat = local.find((item) => item.kind === "compatibility" && (item.selectionId || item.installedId || item.id) === selectedCompatId);
-  const failedMigration = pendingMigration?.target === selectedCompatId ? pendingMigration : null;
+  const failedMigrationCount = pendingMigrations.reduce((count, batch) => count + batch.appids.length, 0);
   if (!state) return (
     <PanelSection title={t("updates.title")}>
       <Field label={loading ? t("updates.loading") : t("updates.unavailable")} description={message || (loading ? "" : t("updates.checkFailed"))} />
@@ -277,9 +282,9 @@ export function Updates({ config, applySavedTweaks, withSavedTweaks, refreshDriv
       <PanelSection title={t("updates.currentSelection")}>
         <Field label={t("updates.currentDriver")} description={selectedDriver?.label || (selectedDriverId === "stable" ? t("updates.builtInDriver") : selectedDriverId || t("updates.noneSelected"))} />
         <Field label={t("updates.currentCompat")} description={selectedCompat?.label || selectedCompatId || t("updates.noneSelected")} />
-        {failedMigration && selectedCompat ? (
+        {failedMigrationCount > 0 && selectedCompat ? (
           <>
-            <Field label={t("updates.migrationIncomplete", { count: failedMigration.appids.length })} />
+            <Field label={t("updates.migrationIncomplete", { count: failedMigrationCount })} />
             <PanelSectionRow>
               <ButtonItem childrenContainerWidth="max" disabled={!!busy} onClick={() => { void selectLocal(selectedCompat); }}>
                 {t("updates.retryMigration")}

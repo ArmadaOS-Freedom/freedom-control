@@ -18,7 +18,7 @@ import { TfLibraryContent } from "./tf/TfLibraryContent";
 import type { Locale as TfLocale } from "./tf/i18n";
 import { tfText } from "./tf/tf_i18n";
 import { TouchContent } from "./touch/TouchContent";
-import { Updates } from "./tabs/Updates";
+import { Updates, type PendingCompatMigration } from "./tabs/Updates";
 import type { Language as TouchLanguage } from "./touch/i18n";
 import type { Config, Tweaks } from "./types";
 
@@ -38,6 +38,7 @@ export function Content() {
   const [pauseTweaksSave, setPauseTweaksSave] = useState(false);
   const [recovering, setRecovering] = useState(false);
   const [recoveryError, setRecoveryError] = useState("");
+  const [pendingMigrations, setPendingMigrations] = useState<PendingCompatMigration[]>([]);
   const installedGamesRequested = useRef(false);
   const load = useCallback(async () => {
     try {
@@ -188,7 +189,7 @@ export function Content() {
                 {tabIcons.Updates}
               </span>
             ),
-            content: tabContent(<Updates config={config} applySavedTweaks={applySavedTweaks} withSavedTweaks={withSavedTweaks} refreshDriverInventory={refreshDriverInventory} />),
+            content: tabContent(<Updates config={config} applySavedTweaks={applySavedTweaks} withSavedTweaks={withSavedTweaks} refreshDriverInventory={refreshDriverInventory} pendingMigrations={pendingMigrations} setPendingMigrations={setPendingMigrations} />),
           },
           { id: "Power", title: tabIcons.Power, content: tabContent(<Power config={config} setConfig={setConfig} />) },
           // Mounted only while its tab is active. The heartbeat and the layout

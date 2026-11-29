@@ -49,6 +49,7 @@ test("local update buttons keep selection and deletion recovery from overlapping
   let installedRelease;
   let inventoryReads = 0;
   let localReads = 0;
+  let pendingMigrations = [];
   const migrated = [];
   let finishSave;
   let finishRecovery;
@@ -93,13 +94,13 @@ test("local update buttons keep selection and deletion recovery from overlapping
     "../components/ArmadaModalRoot": {},
     "../i18n": { t: (key) => key },
     "../lib/steamCompat": {
-      async getProtonTools() { return [{ id: "old-tool" }, { id: "new-tool" }]; },
+      async getProtonTools() { return ["old-tool", "new-tool", "third-tool"].map((id) => ({ id })); },
       defaultWindowsCompatTool() { return "old-tool"; },
       handledGameAppids() { return []; },
       setWindowsCompatTool() {},
       async migrateWindowsCompatTool(appids, previous, target) {
         migrated.push([Array.from(appids), previous, target]);
-        return migrated.length === 1 ? ["2"] : [];
+        return previous === "old-tool" && target === "new-tool" ? ["2"] : [];
       },
     },
   };
@@ -120,6 +121,8 @@ test("local update buttons keep selection and deletion recovery from overlapping
       applySavedTweaks: (tweaks) => { config = { tweaks }; },
       withSavedTweaks: (action) => action(config.tweaks),
       refreshDriverInventory: async () => { inventoryReads += 1; },
+      pendingMigrations,
+      setPendingMigrations: (pending) => { pendingMigrations = pending; },
     }));
     return buttons;
   };
@@ -161,9 +164,19 @@ test("local update buttons keep selection and deletion recovery from overlapping
   renderButtons().find((button) => button.children === "updates.select").onClick();
   await new Promise(setImmediate);
   assert.equal(config.tweaks.global.windowsCompatTool, "new-tool");
+  hooks.splice(2);
   renderButtons().find((button) => button.children === "updates.retryMigration").onClick();
   await new Promise(setImmediate);
-  assert.deepEqual(migrated, [[ ["1", "2"], "old-tool", "new-tool" ], [ ["2"], "old-tool", "new-tool" ]]);
+  drivers.push({ id: "third-release", kind: "compatibility", label: "Third Proton", selectionId: "third-tool", removable: true });
+  renderButtons().find((button) => button.children === "updates.select").onClick();
+  await new Promise(setImmediate);
+  assert.deepEqual(migrated, [
+    [["1", "2"], "old-tool", "new-tool"],
+    [["2"], "old-tool", "new-tool"],
+    [["2"], "old-tool", "third-tool"],
+    [["1"], "new-tool", "third-tool"],
+  ]);
+  assert.equal(config.tweaks.global.windowsCompatTool, "third-tool");
   assert.equal(renderButtons().some((button) => button.children === "updates.retryMigration"), false);
 });
 
