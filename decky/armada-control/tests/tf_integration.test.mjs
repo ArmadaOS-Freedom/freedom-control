@@ -145,12 +145,17 @@ export const getDeviceConfig = async () => ({});
 export const getAboutConfig = async () => ({});
 export const getInstalledGames = async () => [];
 export const savePowerChanges = async () => {};
-export const saveTweakChanges = async () => {};`,
+export const patchTweaks = async () => {};`,
   "./components/RgbLighting": `export const RgbLighting = "RgbLighting";`,
   "./components/TabNavigation": `export const TabNavigation = "TabNavigation";`,
   "./components/widgets": `export const ButtonRow = "ButtonRow";`,
   "./hooks/useBackendState": `export const useBackendState = () => ({ value: null, error: "", loading: true, refresh: async () => {} });`,
-  "./hooks/useDebouncedSave": `export const useDebouncedSave = () => {};`,
+  "./hooks/useDebouncedSave": `import { useState } from "${reactStubUrl}";
+export const useDebouncedSave = () => ({ record() {}, flush: async () => {} });
+export function useConfigState() {
+  const [config, setConfig] = useState(null);
+  return { config, current: { current: config }, setConfig };
+}`,
   "./hooks/useLocale": `export const useLocale = () => globalThis.__tfLocale;`,
   "./i18n": `export const t = (key) => key;`,
   "./icons": `export const tabIcons = { Compatibility: {}, Power: {}, Touch: {}, Fans: {}, RGB: {}, TF: {}, Advanced: {}, About: {} };`,

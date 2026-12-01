@@ -1,4 +1,5 @@
 import configparser
+import copy
 import math
 import shutil
 import time
@@ -33,28 +34,38 @@ def chip_power_config():
     return FACTORY_POWER_CONFIG.with_name(f"power-profiles-{soc_class}.conf")
 
 
-def parse_power(path=None, repair=True):
+def read_power_parser(path=None, override=None):
+    parser = configparser.ConfigParser()
+    # Common factory, optional SoC factory, then the effective /etc override.
+    if path is None or path == FACTORY_POWER_CONFIG:
+        paths = [FACTORY_POWER_CONFIG, chip_power_config()]
+        if path is None and override is None:
+            paths.append(POWER_CONFIG)
+    else:
+        paths = [path]
+    loaded = parser.read([candidate for candidate in paths if candidate and candidate.exists()])
+    if override is not None:
+        parser.read_string(override)
+    elif not loaded:
+        raise FileNotFoundError(path or FACTORY_POWER_CONFIG)
+    return parser
+
+
+def read_power(path=None, repair=True):
     with POWER_CONFIG_LOCK:
-        parser = configparser.ConfigParser()
-        # common factory -> optional SoC factory -> /etc; explicit paths keep the
-        # single-file behavior, and factory reads never include /etc.
-        if path is None or path == FACTORY_POWER_CONFIG:
-            paths = [FACTORY_POWER_CONFIG, chip_power_config()]
-            if path is None and POWER_CONFIG.exists():
-                paths.append(POWER_CONFIG)
-        else:
-            paths = [path]
         try:
-            if not parser.read([candidate for candidate in paths
-                                if candidate and candidate.exists()]):
-                raise FileNotFoundError(path or FACTORY_POWER_CONFIG)
-            return parsed_power(parser)
+            parser = read_power_parser(path)
+            return parser, parsed_power(copy.deepcopy(parser))
         except (configparser.Error, FileNotFoundError, ValueError) as exc:
             # Avoid factory-restore on IO errors or code bugs in the read path.
             if path is None and repair:
                 restore_factory_power_config(exc)
-                return parse_power(FACTORY_POWER_CONFIG, repair=False)
+                return read_power(FACTORY_POWER_CONFIG, repair=False)
             raise
+
+
+def parse_power(path=None, repair=True):
+    return read_power(path, repair)[1]
 
 
 def ensure_extreme_profile(parser):
@@ -147,11 +158,14 @@ def set_or_clear(parser, section, key, value, keep):
         parser.remove_option(section, key)
 
 
-def render_power(data, factory, paths=None):
+def render_power(data, factory, paths=None, extreme_values=None):
     # Preserve hand-edited /etc fields outside the plugin-owned keys.
     parser = configparser.ConfigParser()
     parser.optionxform = str
     parser.read(POWER_CONFIG)
+
+    for key, value in (extreme_values or {}).items():
+        set_or_clear(parser, 'profile.extreme', key, value, True)
 
     if paths is None or ("general", "default_profile") in paths:
         set_or_clear(parser, "general", "default_profile", data["general"]["default_profile"],
@@ -215,24 +229,55 @@ def _power_change(change):
     raise ValueError("invalid power field")
 
 
+def preserved_extreme(parser, updates):
+    section = "profile.extreme"
+    performance_keys = [key for key in EDITABLE_KEYS if ("profiles", "performance", key) in updates]
+    edits_extreme = any(path[:2] == ("profiles", "extreme") for path in updates)
+    if not parser.has_section(section) and (performance_keys or edits_extreme):
+        # Materialize the legacy synthetic profile before changing its source,
+        # including optional per-policy caps inherited by old configurations.
+        ensure_extreme_profile(parser)
+        return dict(parser.items(section))
+    if not performance_keys:
+        return {}
+    return {
+        key: parser.get("profile.performance", key) for key in EDITABLE_KEYS
+        if not parser.has_option(section, key)
+    }
+
+
+def gpu_limits(data):
+    return {profile: (values["gpu_min"], values["gpu_max"])
+            for profile, values in data["profiles"].items()}
+
+
+def validate_gpu_ranges(ranges, profiles):
+    for profile in profiles:
+        minimum, maximum = ranges[profile]
+        if float(minimum) > float(maximum):
+            raise ValueError("GPU minimum exceeds maximum")
+
+
 def patch_power_config(changes):
     if not isinstance(changes, list):
         raise ValueError("invalid power changes")
     updates = dict(_power_change(change) for change in changes)
     with POWER_CONFIG_LOCK:
-        data = parse_power()
+        parser, data = read_power()
         if not updates:
             return data
+        original_limits = gpu_limits(data)
+        edited_gpu = {path[1] for path in updates if path[-1] in ("gpu_min", "gpu_max")}
         for path, value in updates.items():
             if path[0] == "general":
                 data["general"][path[1]] = value
             else:
                 data["profiles"][path[1]][path[2]] = value
-        for profile in {path[1] for path in updates if path[-1] in ("gpu_min", "gpu_max")}:
-            values = data["profiles"][profile]
-            if float(values["gpu_min"]) > float(values["gpu_max"]):
-                raise ValueError("GPU minimum exceeds maximum")
-        rendered = render_power(data, factory_power_defaults(), updates)
+        validate_gpu_ranges(gpu_limits(data), edited_gpu)
+        rendered = render_power(data, factory_power_defaults(), updates, preserved_extreme(parser, updates))
+        rendered_limits = gpu_limits(parsed_power(read_power_parser(override=rendered)))
+        changed_gpu = {name for name in PROFILES if original_limits[name] != rendered_limits[name]}
+        validate_gpu_ranges(rendered_limits, edited_gpu | changed_gpu)
         call("write_config", name="power", text=rendered)
         return parse_power()
 

@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { queueConfigSave } from "../lib/configSaveQueue";
 import { clone } from "../lib/util";
 import type { CurvesState, FanCurve, FanSettings } from "../types";
 
@@ -22,11 +23,13 @@ export function useFanCurvesSave({ working, saved, setSaved, setWorking, save, o
     if (!working || saving) return;
     setSaving(true);
     try {
-      const next = await save(working.fanCurves, working.fanSettings);
-      setSaveError("");
-      setWorking(clone(next));
-      setSaved(next);
-      onSaved?.(next);
+      await queueConfigSave(async () => {
+        const next = await save(working.fanCurves, working.fanSettings);
+        setSaveError("");
+        setWorking(clone(next));
+        setSaved(next);
+        onSaved?.(next);
+      });
     } catch (error) {
       setSaveError(String(error));
     } finally {

@@ -1,5 +1,4 @@
 import { call } from "@decky/api";
-import { configChanges } from "./lib/configPatch";
 import type { ConfigPatch } from "./lib/configPatch";
 import type { CompatAppliedState, Config, CurvesState, DisplayOrientationSetting, DisplayOrientationState, FanCurve, FanSettings, HomePowerState, InstalledGame, PowerConfig, PowerProfile, RgbConfig, Tweaks } from "./types";
 
@@ -28,11 +27,10 @@ export const patchTweaks = (changes: ConfigPatch[]) => call<[ConfigPatch[]], Pic
 export const patchPowerConfig = (changes: ConfigPatch[]) => call<[ConfigPatch[]], Pick<Config, "power">>("patch_power_config", changes);
 export const savePowerProfile = (profileId: string, fields: Partial<Omit<PowerProfile, "label">>) =>
   call<[string, Partial<Omit<PowerProfile, "label">>], ProfilesConfig>("save_power_profile", profileId, fields);
-export const saveTweakChanges = (data: Tweaks, baseline: Tweaks) => patchTweaks(configChanges(baseline, data));
 
 const powerProfileFields = new Set(["cpu_governor", "cpu_max", "cpu_underclock", "gpu_max", "gpu_min", "fan_curve"]);
-export const savePowerChanges = (data: PowerConfig, baseline: PowerConfig) =>
-  patchPowerConfig(configChanges(baseline, data).filter(({ path }) =>
+export const savePowerChanges = (changes: ConfigPatch[]) =>
+  patchPowerConfig(changes.filter(({ path }) =>
     (path.length === 2 && path[0] === "general" && path[1] === "default_profile") ||
     (path.length === 3 && path[0] === "profiles" && powerProfileFields.has(path[2])),
   ));

@@ -4,14 +4,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   getAboutConfig, getDeviceConfig, getExperimentalConfig, getInitialConfig,
-  getInstalledGames, getProfilesConfig, savePowerChanges, saveTweakChanges,
+  getInstalledGames, getProfilesConfig, patchTweaks, savePowerChanges,
 } from "./backend";
 import { RgbLighting } from "./components/RgbLighting";
 import { TabNavigation } from "./components/TabNavigation";
 import { ButtonRow } from "./components/widgets";
 import { useBackendState } from "./hooks/useBackendState";
 import type { BackendState } from "./hooks/useBackendState";
-import { useDebouncedSave } from "./hooks/useDebouncedSave";
+import { useConfigState, useDebouncedSave } from "./hooks/useDebouncedSave";
 import { useLocale } from "./hooks/useLocale";
 import { t } from "./i18n";
 import { tabIcons } from "./icons";
@@ -57,11 +57,9 @@ export function Content() {
   const tfLocale: TfLocale = locale === "zh-CN" ? "zh" : "en";
   const touchLocale: TouchLanguage = locale === "zh-CN" ? "zh" : "en";
   const [tab, setTab] = useState("Compatibility");
-  const [config, setConfig] = useState<PanelConfig | null>(null);
+  const { config, current: configRef, setConfig } = useConfigState<PanelConfig>();
   const [gameBack, setGameBack] = useState<(() => void) | null>(null);
   const onGameBackChange = useCallback((handler: (() => void) | null) => setGameBack(() => handler), []);
-  const savedPowerSnapshot = useRef("");
-  const savedTweaksSnapshot = useRef("");
   const root = useRef<HTMLDivElement>(null);
 
   const profileTab = tab === "Power" || tab === "Fans";
@@ -77,13 +75,11 @@ export function Content() {
 
   useEffect(() => {
     if (config || !startup.value) return;
-    savedTweaksSnapshot.current = JSON.stringify(startup.value.tweaks);
     setConfig({ ...startup.value, game: currentGame() });
   }, [startup.value, !!config]);
 
   useEffect(() => {
     if (!profileTab || profilesReady || !power.value) return;
-    savedPowerSnapshot.current = JSON.stringify(power.value.power);
     setConfig((current) => current && { ...current, ...power.value });
   }, [profileTab, profilesReady, power.value]);
 
@@ -115,16 +111,30 @@ export function Content() {
   }, [!!config]);
 
   const reportSaveError = (error: unknown) => toaster.toast({ title: t("common.save"), body: String(error) });
-  useDebouncedSave({ config, field: "power", snapshot: savedPowerSnapshot, save: savePowerChanges, setConfig, onError: reportSaveError });
-  const flushTweaks = useDebouncedSave({
-    config, field: "tweaks", snapshot: savedTweaksSnapshot, save: saveTweakChanges, setConfig, onError: reportSaveError,
+  const savePower = useDebouncedSave({
+    save: async (changes) => (await savePowerChanges(changes)).power,
+    applySaved: (power) => setConfig((current) => current && { ...current, power }),
+    onError: reportSaveError,
   });
+  const saveTweaks = useDebouncedSave({
+    save: async (changes) => (await patchTweaks(changes)).tweaks,
+    applySaved: (tweaks) => setConfig((current) => current && { ...current, tweaks }),
+    onError: reportSaveError,
+  });
+  const editConfig: typeof setConfig = (update) => {
+    const before = configRef.current;
+    const next = typeof update === "function" ? update(before) : update;
+    savePower.record(before?.power, next?.power);
+    saveTweaks.record(before?.tweaks, next?.tweaks);
+    setConfig(next);
+  };
+  const flushTweaks = saveTweaks.flush;
 
   // Touch heartbeats and TF conversion belong to their plugin/system service.
   // The views only poll while the panel itself is active.
   const panels: Record<string, ReactNode> = config ? {
-    Compatibility: <Compatibility config={{ ...config, installedGames: library.value ?? config.installedGames }} library={library} onBackChange={onGameBackChange} setConfig={setConfig} flushTweaks={flushTweaks} />,
-    Power: profilesReady ? <Power config={config} setConfig={setConfig} /> : <PanelStatus state={power} />,
+    Compatibility: <Compatibility config={{ ...config, installedGames: library.value ?? config.installedGames }} library={library} onBackChange={onGameBackChange} setConfig={editConfig} flushTweaks={flushTweaks} />,
+    Power: profilesReady ? <Power config={config} setConfig={editConfig} /> : <PanelStatus state={power} />,
     Touch: tab === "Touch" ? <TouchContent locale={touchLocale} /> : null,
     Fans: profilesReady ? <Fans setConfig={setConfig} /> : <PanelStatus state={power} />,
     RGB: <RgbLighting />,
