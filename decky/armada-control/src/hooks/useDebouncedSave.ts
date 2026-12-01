@@ -1,38 +1,93 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { MutableRefObject, Dispatch, SetStateAction } from "react";
 import type { Config } from "../types";
+import { queueConfigSave, registerPendingConfigSave } from "../lib/configSaveQueue";
+import { reconcileSavedConfig } from "../lib/configReconcile";
 
-interface DebouncedSaveOptions {
+type SaveField = "power" | "tweaks";
+
+interface SaveJob<T> {
+  submitted: T;
+  origin: T;
+  committed: boolean;
+}
+
+interface DebouncedSaveOptions<K extends SaveField> {
   config: Config | null;
-  field: "power" | "tweaks";
+  field: K;
   snapshot: MutableRefObject<string>;
-  save: (value: any) => Promise<Config>;
+  save: (value: Config[K], baseline: Config[K]) => Promise<Pick<Config, K>>;
   setConfig: Dispatch<SetStateAction<Config | null>>;
   onError?: (error: unknown) => void;
   delay?: number;
 }
 
-export function useDebouncedSave(options: DebouncedSaveOptions) {
-  const { config, field, snapshot, save, setConfig, onError, delay = 900 } = options;
-  const value = config ? (config as any)[field] : undefined;
-  useEffect(() => {
+export function useDebouncedSave<K extends SaveField>(options: DebouncedSaveOptions<K>): () => Promise<void> {
+  const latest = useRef(options);
+  latest.current = options;
+  const owner = useRef({});
+  const mounted = useRef(true);
+  const queued = useRef<SaveJob<Config[K]> | undefined>(undefined);
+  const timer = useRef<number | undefined>(undefined);
+  const clearTimer = () => {
+    window.clearTimeout(timer.current);
+    timer.current = undefined;
+    registerPendingConfigSave(owner.current, null);
+  };
+
+  const flush = useCallback(async () => {
+    clearTimer();
+    const { config, field, snapshot, save, setConfig } = latest.current;
     if (!config || !snapshot.current) return;
-    const current = JSON.stringify(value);
-    if (current === snapshot.current) return;
-    const timer = window.setTimeout(async () => {
-      try {
-        const saved = current;
-        const next = await save(value);
-        snapshot.current = JSON.stringify((next as any)[field]);
-        setConfig((stored) => {
-          if (!stored) return next;
-          if (JSON.stringify((stored as any)[field]) !== saved) return stored;
-          return { ...stored, [field]: (next as any)[field] };
-        });
-      } catch (error) {
-        onError?.(error);
-      }
-    }, delay);
-    return () => window.clearTimeout(timer);
+
+    const submitted = config[field];
+    const predecessor = queued.current;
+    const job: SaveJob<Config[K]> = { submitted, origin: JSON.parse(snapshot.current), committed: false };
+    queued.current = job;
+    try {
+      await queueConfigSave(async () => {
+        const baseline: Config[K] = JSON.parse(snapshot.current);
+        // Acknowledged writes are part of the local base. After a failed
+        // write, preserve unsaved intent by using its earlier origin instead.
+        if (predecessor) job.origin = predecessor.committed ? predecessor.submitted : predecessor.origin;
+        const value = reconcileSavedConfig(job.origin, baseline, submitted);
+        const saved = JSON.stringify(value) === snapshot.current
+          ? baseline
+          : (await save(value, baseline))[field];
+        snapshot.current = JSON.stringify(saved);
+        job.committed = true;
+        if (mounted.current) {
+          setConfig((current) => current && {
+            ...current,
+            [field]: reconcileSavedConfig(submitted, saved, current[field]),
+          });
+        }
+      });
+    } finally {
+      if (queued.current === job) queued.current = undefined;
+    }
+  }, []);
+  const saveAutomatically = () => {
+    void flush().catch((error) => latest.current.onError?.(error));
+  };
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      saveAutomatically();
+    };
+  }, []);
+
+  const value = options.config?.[options.field];
+  // A value equal to the current on-disk snapshot can still supersede a
+  // queued write. Schedule it too; flush compares again inside the queue.
+  useEffect(() => {
+    if (!value || !latest.current.snapshot.current) return;
+    registerPendingConfigSave(owner.current, saveAutomatically);
+    timer.current = window.setTimeout(saveAutomatically, latest.current.delay ?? 900);
+    return clearTimer;
   }, [value]);
+
+  return flush;
 }

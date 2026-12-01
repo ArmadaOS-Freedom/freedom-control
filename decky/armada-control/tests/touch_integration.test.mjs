@@ -361,6 +361,8 @@ const reactStubUrl = toModuleUrl(`
 `);
 
 const contentStubs = {
+  "@decky/api": `export const toaster = { toast() {} };`,
+  "./lib/configSaveQueue": `export const waitForPendingSaves = async () => {};`,
   "@decky/ui": `export const Field = "Field";
 export const PanelSection = "PanelSection";
 export const Tabs = "Tabs";`,
@@ -370,8 +372,8 @@ export const jsxs = jsx;
 export const jsxDEV = jsx;`,
   "./backend": `export const getConfig = async () => ({});
 export const getInstalledGames = async () => [];
-export const savePowerConfig = async () => {};
-export const saveTweaks = async () => {};`,
+export const savePowerChanges = async () => {};
+export const saveTweakChanges = async () => {};`,
   "./components/RgbLighting": `export const RgbLighting = "RgbLighting";`,
   "./hooks/useDebouncedSave": `export const useDebouncedSave = () => {};`,
   "./hooks/useLocale": `export const useLocale = () => globalThis.__touchControllerLocale;`,

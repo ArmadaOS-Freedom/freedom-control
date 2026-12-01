@@ -1,12 +1,14 @@
+import { toaster } from "@decky/api";
 import { Field, PanelSection, Tabs } from "@decky/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { getConfig, getInstalledGames, savePowerConfig, saveTweaks } from "./backend";
+import { getConfig, getInstalledGames, savePowerChanges, saveTweakChanges } from "./backend";
 import { RgbLighting } from "./components/RgbLighting";
 import { useDebouncedSave } from "./hooks/useDebouncedSave";
 import { useLocale } from "./hooks/useLocale";
 import { t } from "./i18n";
 import { tabIcons } from "./icons";
+import { waitForPendingSaves } from "./lib/configSaveQueue";
 import { currentGame } from "./lib/games";
 import { styles } from "./styles";
 import { Compatibility } from "./tabs/Compatibility";
@@ -34,6 +36,7 @@ export function Content() {
   const installedGamesRequested = useRef(false);
   const load = useCallback(async () => {
     try {
+      await waitForPendingSaves();
       const next = await getConfig();
       next.game = currentGame();
       next.selectedGame = next.game || null;
@@ -87,8 +90,11 @@ export function Content() {
       window.clearInterval(timer);
     };
   }, [!!config]);
-  useDebouncedSave({ config, field: "power", snapshot: savedPowerSnapshot, save: savePowerConfig, setConfig, onError: load });
-  useDebouncedSave({ config, field: "tweaks", snapshot: savedTweaksSnapshot, save: saveTweaks, setConfig, onError: load });
+  const reportSaveError = (error: unknown) => toaster.toast({ title: t("common.save"), body: String(error) });
+  useDebouncedSave({ config, field: "power", snapshot: savedPowerSnapshot, save: savePowerChanges, setConfig, onError: reportSaveError });
+  const flushTweaks = useDebouncedSave({
+    config, field: "tweaks", snapshot: savedTweaksSnapshot, save: saveTweakChanges, setConfig, onError: reportSaveError,
+  });
   if (!config) return <PanelSection title="Freedom Control"><Field label={message === "Loading" ? t("common.loading") : message} /></PanelSection>;
   // The body keeps its automatic height for every page; the Touch page is a
   // normal-flow column that scrolls inside the Controller's own tab panel.
@@ -104,7 +110,7 @@ export function Content() {
         activeTab={tab}
         onShowTab={setTab}
         tabs={[
-          { id: "Compatibility", title: tabIcons.Compatibility, content: tabContent(<Compatibility config={config} setConfig={setConfig} />) },
+          { id: "Compatibility", title: tabIcons.Compatibility, content: tabContent(<Compatibility config={config} setConfig={setConfig} flushTweaks={flushTweaks} />) },
           { id: "Power", title: tabIcons.Power, content: tabContent(<Power config={config} setConfig={setConfig} />) },
           // Mounted only while its tab is active. The heartbeat and the layout
           // route are owned by the plugin lifecycle, not by this page, so

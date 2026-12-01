@@ -1,14 +1,10 @@
 import configparser
+import math
 import shutil
-import tempfile
 import time
-from pathlib import Path
-
+from .power_config import FACTORY_POWER_CONFIG, POWER_CONFIG, POWER_CONFIG_LOCK, render_config
 from .privileged import call
 from .system import device_env
-
-POWER_CONFIG = Path("/etc/armada/power-profiles.conf")
-FACTORY_POWER_CONFIG = Path("/usr/share/armada/power-profiles.conf")
 PROFILES = ("eco", "balanced", "performance", "extreme")
 
 
@@ -38,26 +34,27 @@ def chip_power_config():
 
 
 def parse_power(path=None, repair=True):
-    parser = configparser.ConfigParser()
-    # common factory -> optional SoC factory -> /etc; explicit paths keep the
-    # single-file behavior, and factory reads never include /etc.
-    if path is None or path == FACTORY_POWER_CONFIG:
-        paths = [FACTORY_POWER_CONFIG, chip_power_config()]
-        if path is None and POWER_CONFIG.exists():
-            paths.append(POWER_CONFIG)
-    else:
-        paths = [path]
-    try:
-        if not parser.read([candidate for candidate in paths
-                            if candidate and candidate.exists()]):
-            raise FileNotFoundError(path or FACTORY_POWER_CONFIG)
-        return parsed_power(parser)
-    except (configparser.Error, FileNotFoundError, ValueError) as exc:
-        # Avoid factory-restore on IO errors or code bugs in the read path.
-        if path is None and repair:
-            restore_factory_power_config(exc)
-            return parse_power(FACTORY_POWER_CONFIG, repair=False)
-        raise
+    with POWER_CONFIG_LOCK:
+        parser = configparser.ConfigParser()
+        # common factory -> optional SoC factory -> /etc; explicit paths keep the
+        # single-file behavior, and factory reads never include /etc.
+        if path is None or path == FACTORY_POWER_CONFIG:
+            paths = [FACTORY_POWER_CONFIG, chip_power_config()]
+            if path is None and POWER_CONFIG.exists():
+                paths.append(POWER_CONFIG)
+        else:
+            paths = [path]
+        try:
+            if not parser.read([candidate for candidate in paths
+                                if candidate and candidate.exists()]):
+                raise FileNotFoundError(path or FACTORY_POWER_CONFIG)
+            return parsed_power(parser)
+        except (configparser.Error, FileNotFoundError, ValueError) as exc:
+            # Avoid factory-restore on IO errors or code bugs in the read path.
+            if path is None and repair:
+                restore_factory_power_config(exc)
+                return parse_power(FACTORY_POWER_CONFIG, repair=False)
+            raise
 
 
 def ensure_extreme_profile(parser):
@@ -150,29 +147,32 @@ def set_or_clear(parser, section, key, value, keep):
         parser.remove_option(section, key)
 
 
-def render_power(data, factory):
+def render_power(data, factory, paths=None):
     # Preserve hand-edited /etc fields outside the plugin-owned keys.
     parser = configparser.ConfigParser()
     parser.optionxform = str
     parser.read(POWER_CONFIG)
 
-    set_or_clear(parser, "general", "default_profile", data["general"]["default_profile"],
-                 data["general"]["default_profile"] != factory["general"]["default_profile"])
+    if paths is None or ("general", "default_profile") in paths:
+        set_or_clear(parser, "general", "default_profile", data["general"]["default_profile"],
+                     data["general"]["default_profile"] != factory["general"]["default_profile"])
     for name in PROFILES:
+        keys = EDITABLE_KEYS if paths is None else tuple(
+            key for key in EDITABLE_KEYS if ("profiles", name, key) in paths
+        )
+        if not keys:
+            continue
         overrides = profile_overrides(data["profiles"][name])
-        edited = (overrides != profile_overrides(factory["profiles"][name])
-                  or name == "extreme")
-        for key in EDITABLE_KEYS:
-            set_or_clear(parser, f"profile.{name}", key, overrides[key], edited)
+        defaults = profile_overrides(factory["profiles"][name])
+        for key in keys:
+            changed = (overrides != defaults) if paths is None else (overrides[key] != defaults[key])
+            set_or_clear(parser, f"profile.{name}", key, overrides[key], name == "extreme" or changed)
 
     for section in ("general", *(f"profile.{name}" for name in PROFILES)):
         if parser.has_section(section) and not parser.options(section):
             parser.remove_section(section)
 
-    with tempfile.TemporaryFile("w+", encoding="utf-8") as f:
-        parser.write(f)
-        f.seek(0)
-        return f.read()
+    return render_config(parser)
 
 
 def factory_power_defaults():
@@ -188,8 +188,59 @@ def save_power_config(data):
     data["general"]["default_profile"] = data["general"].get("default_profile", "")
     if data["general"]["default_profile"] not in PROFILES:
         raise ValueError("invalid power config")
-    try:
-        rendered = render_power(data, factory_power_defaults())
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError(f"malformed power config: {exc}")
-    call("write_config", name="power", text=rendered)
+    with POWER_CONFIG_LOCK:
+        try:
+            rendered = render_power(data, factory_power_defaults())
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"malformed power config: {exc}")
+        call("write_config", name="power", text=rendered)
+
+
+def _power_change(change):
+    if not isinstance(change, dict) or set(change) != {"path", "value"}:
+        raise ValueError("invalid power change")
+    path, value = change["path"], change["value"]
+    if not isinstance(path, list) or not all(isinstance(key, str) for key in path):
+        raise ValueError("invalid power path")
+    if path == ["general", "default_profile"]:
+        if value in PROFILES:
+            return tuple(path), value
+    elif (len(path) == 3 and path[0] == "profiles"
+          and path[1] in PROFILES and path[2] in EDITABLE_KEYS and isinstance(value, str) and value):
+        if path[2] in NUMERIC_KEYS:
+            number = float(value)
+            if not math.isfinite(number) or not 0 <= number <= 1:
+                raise ValueError("power ratio out of range")
+        return tuple(path), value
+    raise ValueError("invalid power field")
+
+
+def patch_power_config(changes):
+    if not isinstance(changes, list):
+        raise ValueError("invalid power changes")
+    updates = dict(_power_change(change) for change in changes)
+    with POWER_CONFIG_LOCK:
+        data = parse_power()
+        if not updates:
+            return data
+        for path, value in updates.items():
+            if path[0] == "general":
+                data["general"][path[1]] = value
+            else:
+                data["profiles"][path[1]][path[2]] = value
+        for profile in {path[1] for path in updates if path[-1] in ("gpu_min", "gpu_max")}:
+            values = data["profiles"][profile]
+            if float(values["gpu_min"]) > float(values["gpu_max"]):
+                raise ValueError("GPU minimum exceeds maximum")
+        rendered = render_power(data, factory_power_defaults(), updates)
+        call("write_config", name="power", text=rendered)
+        return parse_power()
+
+
+def save_power_profile(profile_id, profile):
+    if profile_id not in PROFILES or not isinstance(profile, dict):
+        raise ValueError("invalid power profile")
+    return patch_power_config([
+        {"path": ["profiles", profile_id, key], "value": value}
+        for key, value in profile.items()
+    ])
