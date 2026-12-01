@@ -63,6 +63,66 @@ class PowerPersistenceTests(unittest.TestCase):
                 power.patch_power_config([self.change(), bad])
             self.assertEqual(self.override.read_bytes(), initial)
 
+    def test_performance_edit_preserves_legacy_extreme_values(self):
+        factory = configparser.ConfigParser()
+        factory.read(power.FACTORY_POWER_CONFIG, encoding="utf-8")
+        factory.remove_section("profile.extreme")
+        factory["profile.performance"]["gpu_max"] = "0.604"
+        factory["profile.performance"]["cpu_max_policy0"] = "2208000"
+        with power.FACTORY_POWER_CONFIG.open("w", encoding="utf-8") as target:
+            factory.write(target)
+
+        current = power.patch_power_config([
+            {"path": ["profiles", "performance", "gpu_max"], "value": "0.91"},
+        ])
+        self.assertEqual(current["profiles"]["performance"]["gpu_max"], "0.91")
+        self.assertEqual(current["profiles"]["extreme"]["gpu_max"], "0.604")
+        saved = configparser.ConfigParser()
+        saved.read(self.override, encoding="utf-8")
+        self.assertEqual(saved["profile.extreme"]["cpu_max_policy0"], "2208000")
+        self.assertEqual(saved["profile.eco"]["cpu_policy_hand_authored"], "42")
+
+    def test_performance_edit_preserves_partial_extreme_and_allows_explicit_changes(self):
+        factory = configparser.ConfigParser()
+        factory.read(power.FACTORY_POWER_CONFIG, encoding="utf-8")
+        factory.remove_section("profile.extreme")
+        factory["profile.extreme"] = {"cpu_governor": "performance"}
+        with power.FACTORY_POWER_CONFIG.open("w", encoding="utf-8") as target:
+            factory.write(target)
+
+        result = power.patch_power_config([
+            {"path": ["profiles", "performance", "gpu_max"], "value": "0.91"},
+            {"path": ["profiles", "performance", "cpu_max"], "value": "0.92"},
+            {"path": ["profiles", "extreme", "cpu_max"], "value": "0.94"},
+        ])
+        self.assertEqual(result["profiles"]["extreme"]["cpu_governor"], "performance")
+        self.assertEqual(result["profiles"]["extreme"]["gpu_max"], "0.60")
+        self.assertEqual(result["profiles"]["extreme"]["cpu_max"], "0.94")
+
+    def test_performance_edit_preserves_interpolated_extreme_fallback(self):
+        factory = configparser.ConfigParser()
+        factory.read(power.FACTORY_POWER_CONFIG, encoding="utf-8")
+        factory["profile.performance"]["cpu_max"] = "0.70"
+        factory["profile.performance"]["gpu_max"] = "%(cpu_max)s"
+        factory.remove_section("profile.extreme")
+        factory["profile.extreme"] = {"gpu_min": "0.60"}
+        with power.FACTORY_POWER_CONFIG.open("w", encoding="utf-8") as target:
+            factory.write(target)
+
+        result = power.patch_power_config([
+            {"path": ["profiles", "performance", "cpu_max"], "value": "0.50"},
+        ])
+        self.assertEqual(result["profiles"]["performance"]["gpu_max"], "0.50")
+        self.assertEqual(result["profiles"]["extreme"]["gpu_max"], "0.70")
+
+    def test_reject_gpu_range_made_invalid_by_rendering(self):
+        with self.override.open("a", encoding="utf-8") as target:
+            target.write("[profile.balanced]\ngpu_min=0.604\ngpu_max=0.70\n")
+        before = self.override.read_bytes()
+        with self.assertRaisesRegex(ValueError, "GPU minimum exceeds maximum"):
+            power.patch_power_config([self.change("0.604")])
+        self.assertEqual(self.override.read_bytes(), before)
+
     def test_power_and_charging_fan_share_one_transaction_lock(self):
         self.assertIs(power.POWER_CONFIG_LOCK, fan_curves.POWER_CONFIG_LOCK)
         lock = power.POWER_CONFIG_LOCK
@@ -136,6 +196,14 @@ class TweaksPersistenceTests(unittest.TestCase):
         self.assertEqual(self.state["games"]["100"]["env"], {"KEEP": "yes", "NULL": None})
         self.assertEqual(self.state["games"]["200"], {"flag": 1})
         self.assertEqual(self.state["global"], {"keep": 1})
+
+    def test_queued_removals_do_not_recreate_missing_profiles_or_replace_scalars(self):
+        before = copy.deepcopy(self.state)
+        result = self.patch([
+            {"path": ["games", "300", "flag"], "remove": True},
+            {"path": ["games", "200", "flag", "child"], "remove": True},
+        ])
+        self.assertEqual(result, before)
 
     def test_invalid_appid_rejects_whole_patch(self):
         snapshot = copy.deepcopy(self.state)

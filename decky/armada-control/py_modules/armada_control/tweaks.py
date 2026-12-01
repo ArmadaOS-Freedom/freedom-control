@@ -121,15 +121,20 @@ def patch_tweaks(changes):
             return data
         for change in changes:
             current = data
+            remove = "remove" in change
             for part in change["path"][:-1]:
-                if not isinstance(current.get(part), dict):
-                    current[part] = {}
-                current = current[part]
-            key = change["path"][-1]
-            if change.get("remove"):
-                current.pop(key, None)
+                child = current.get(part)
+                if not isinstance(child, dict):
+                    if remove:
+                        break
+                    child = current[part] = {}
+                current = child
             else:
-                current[key] = copy.deepcopy(change["value"])
+                key = change["path"][-1]
+                if remove:
+                    current.pop(key, None)
+                else:
+                    current[key] = copy.deepcopy(change["value"])
         save_tweaks(data)
         return load_tweaks()
 

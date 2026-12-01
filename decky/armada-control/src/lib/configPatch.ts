@@ -12,3 +12,24 @@ export function configChanges(before: unknown, after: unknown, path: string[] = 
     return configChanges(Object.prototype.hasOwnProperty.call(before, key) ? before[key] : undefined, after[key], nextPath);
   });
 }
+
+function applyChange(value: unknown, change: ConfigPatch, depth: number): unknown {
+  if (depth === change.path.length) return "value" in change ? change.value : undefined;
+  if (!isRecord(value) && "remove" in change) return value;
+  const record = isRecord(value) ? value : {};
+  const key = change.path[depth];
+  const hasKey = Object.prototype.hasOwnProperty.call(record, key);
+  if ("remove" in change) {
+    if (!hasKey) return record;
+    if (depth + 1 === change.path.length) {
+      const next = { ...record };
+      delete next[key];
+      return next;
+    }
+  }
+  return { ...record, [key]: applyChange(hasKey ? record[key] : undefined, change, depth + 1) };
+}
+
+export function applyConfigChanges<T>(value: T, changes: ConfigPatch[]): T {
+  return changes.reduce<unknown>((next, change) => applyChange(next, change, 0), value) as T;
+}

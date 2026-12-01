@@ -373,9 +373,14 @@ export const jsxDEV = jsx;`,
   "./backend": `export const getConfig = async () => ({});
 export const getInstalledGames = async () => [];
 export const savePowerChanges = async () => {};
-export const saveTweakChanges = async () => {};`,
+export const patchTweaks = async () => {};`,
   "./components/RgbLighting": `export const RgbLighting = "RgbLighting";`,
-  "./hooks/useDebouncedSave": `export const useDebouncedSave = () => {};`,
+  "./hooks/useDebouncedSave": `import { useState } from "${reactStubUrl}";
+export const useDebouncedSave = () => ({ record() {}, flush: async () => {} });
+export function useConfigState() {
+  const [config, setConfig] = useState(null);
+  return { config, current: { current: config }, setConfig };
+}`,
   "./hooks/useLocale": `export const useLocale = () => globalThis.__touchControllerLocale;`,
   "./i18n": controllerI18nUrl,
   "./icons": `export const tabIcons = { Compatibility: {}, Power: {}, Touch: {}, Fans: {}, RGB: {}, TF: {}, Advanced: {} };`,

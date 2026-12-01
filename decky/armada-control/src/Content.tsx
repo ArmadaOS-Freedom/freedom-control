@@ -2,9 +2,9 @@ import { toaster } from "@decky/api";
 import { Field, PanelSection, Tabs } from "@decky/ui";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { getConfig, getInstalledGames, savePowerChanges, saveTweakChanges } from "./backend";
+import { getConfig, getInstalledGames, patchTweaks, savePowerChanges } from "./backend";
 import { RgbLighting } from "./components/RgbLighting";
-import { useDebouncedSave } from "./hooks/useDebouncedSave";
+import { useConfigState, useDebouncedSave } from "./hooks/useDebouncedSave";
 import { useLocale } from "./hooks/useLocale";
 import { t } from "./i18n";
 import { tabIcons } from "./icons";
@@ -29,10 +29,8 @@ export function Content() {
   const tfLocale: TfLocale = locale === "zh-CN" ? "zh" : "en";
   const touchLocale: TouchLanguage = locale === "zh-CN" ? "zh" : "en";
   const [tab, setTab] = useState("Compatibility");
-  const [config, setConfig] = useState<Config | null>(null);
+  const { config, current: configRef, setConfig } = useConfigState<Config>();
   const [message, setMessage] = useState("Loading");
-  const savedPowerSnapshot = useRef("");
-  const savedTweaksSnapshot = useRef("");
   const installedGamesRequested = useRef(false);
   const load = useCallback(async () => {
     try {
@@ -40,8 +38,6 @@ export function Content() {
       const next = await getConfig();
       next.game = currentGame();
       next.selectedGame = next.game || null;
-      savedPowerSnapshot.current = JSON.stringify(next.power);
-      savedTweaksSnapshot.current = JSON.stringify(next.tweaks);
       setConfig((current) => ({ ...next, installedGames: current?.installedGames || next.installedGames }));
     } catch (error) {
       setMessage(String(error));
@@ -91,10 +87,24 @@ export function Content() {
     };
   }, [!!config]);
   const reportSaveError = (error: unknown) => toaster.toast({ title: t("common.save"), body: String(error) });
-  useDebouncedSave({ config, field: "power", snapshot: savedPowerSnapshot, save: savePowerChanges, setConfig, onError: reportSaveError });
-  const flushTweaks = useDebouncedSave({
-    config, field: "tweaks", snapshot: savedTweaksSnapshot, save: saveTweakChanges, setConfig, onError: reportSaveError,
+  const savePower = useDebouncedSave({
+    save: async (changes) => (await savePowerChanges(changes)).power,
+    applySaved: (power) => setConfig((current) => current && { ...current, power }),
+    onError: reportSaveError,
   });
+  const saveTweaks = useDebouncedSave({
+    save: async (changes) => (await patchTweaks(changes)).tweaks,
+    applySaved: (tweaks) => setConfig((current) => current && { ...current, tweaks }),
+    onError: reportSaveError,
+  });
+  const editConfig: typeof setConfig = (update) => {
+    const before = configRef.current;
+    const next = typeof update === "function" ? update(before) : update;
+    savePower.record(before?.power, next?.power);
+    saveTweaks.record(before?.tweaks, next?.tweaks);
+    setConfig(next);
+  };
+  const flushTweaks = saveTweaks.flush;
   if (!config) return <PanelSection title="Freedom Control"><Field label={message === "Loading" ? t("common.loading") : message} /></PanelSection>;
   // The body keeps its automatic height for every page; the Touch page is a
   // normal-flow column that scrolls inside the Controller's own tab panel.
@@ -110,8 +120,8 @@ export function Content() {
         activeTab={tab}
         onShowTab={setTab}
         tabs={[
-          { id: "Compatibility", title: tabIcons.Compatibility, content: tabContent(<Compatibility config={config} setConfig={setConfig} flushTweaks={flushTweaks} />) },
-          { id: "Power", title: tabIcons.Power, content: tabContent(<Power config={config} setConfig={setConfig} />) },
+          { id: "Compatibility", title: tabIcons.Compatibility, content: tabContent(<Compatibility config={config} setConfig={editConfig} flushTweaks={flushTweaks} />) },
+          { id: "Power", title: tabIcons.Power, content: tabContent(<Power config={config} setConfig={editConfig} />) },
           // Mounted only while its tab is active. The heartbeat and the layout
           // route are owned by the plugin lifecycle, not by this page, so
           // switching away never stops an enabled controller.
