@@ -22,23 +22,18 @@ from .tweaks import (
     fex_profile_labels,
     load_env_presets,
     load_fex_contract,
+    load_tweak_defaults,
     load_tweaks,
     turnip_drivers,
 )
 
 
-def build_config(include_games=True):
-    fex_contract = load_fex_contract()
-    env = device_env()
-    secondary_brightness = bottom_screen_brightness()
-    usb_network = usb_network_state()
-    power = parse_power()
-    return {
-        "power": power,
-        "powerDefaults": factory_power_defaults(),
+def build_initial_config(env=None, include_games=False, legacy=False):
+    env = device_env() if env is None else env
+    result = {
         "tweaks": load_tweaks(),
         "installedGames": installed_games() if include_games else [],
-        "fexProfiles": fex_profile_labels(fex_contract),
+        "fexProfiles": fex_profile_labels(load_fex_contract()),
         "turnipDrivers": turnip_drivers(),
         "envPresets": load_env_presets(),
         "perf": perf_info(),
@@ -50,7 +45,33 @@ def build_config(include_games=True):
             for default in env.get("ARMADA_PROTON_DEFAULTS", "").split(":")
             if default.strip()
         ],
-        "osVersion": os_version(),
+    }
+    if not legacy:
+        result["tweaksDefaults"] = load_tweak_defaults()
+        result["fanSupported"] = fan_supported()
+    return result
+
+
+def build_profiles_config(power=None):
+    return {
+        "power": parse_power() if power is None else power,
+        "powerDefaults": factory_power_defaults(),
+    }
+
+
+def build_device_config(power=None):
+    power = parse_power() if power is None else power
+    return {
+        "chargingFanPwm": int(power["fan"].get("charging_pwm", 0)),
+        "fanSupported": fan_supported(),
+    }
+
+
+def build_experimental_config(env=None):
+    env = device_env() if env is None else env
+    secondary_brightness = bottom_screen_brightness()
+    usb_network = usb_network_state()
+    return {
         "bottomScreenSupported": bool(
             env.get("ARMADA_SECONDARY_CONNECTOR") and env.get("ARMADA_SECONDARY_TOUCHSCREEN")
         ),
@@ -58,9 +79,6 @@ def build_config(include_games=True):
         "bottomScreenBrightnessSupported": secondary_brightness is not None,
         "bottomScreenActive": bottom_screen_active(),
         "bottomScreenBrightness": secondary_brightness or 0,
-        "chargingFanPwm": int(power["fan"].get("charging_pwm", 0)),
-        "fanSupported": fan_supported(),
-        "sshEnabled": ssh_enabled(),
         "swipeGesturesEnabled": swipe_gestures_enabled(),
         "swipeGesturesInGameEnabled": swipe_gestures_in_game_enabled(),
         "mtpEnabled": mtp_enabled(),
@@ -71,4 +89,20 @@ def build_config(include_games=True):
         "desktopModes": desktop_modes(),
         "sleepMode": env.get("ARMADA_SUSPEND_MODE", "s2idle"),
         "sleepModes": sleep_modes(),
+    }
+
+
+def build_about_config():
+    return {"osVersion": os_version(), "sshEnabled": ssh_enabled()}
+
+
+def build_config(include_games=True):
+    env = device_env()
+    power = parse_power()
+    return {
+        **build_initial_config(env, include_games, legacy=True),
+        **build_profiles_config(power),
+        **build_device_config(power),
+        **build_experimental_config(env),
+        **build_about_config(),
     }

@@ -1,9 +1,16 @@
 import asyncio
 import logging
 
-from armada_control.config import build_config
+from armada_control.config import (
+    build_about_config,
+    build_config,
+    build_device_config,
+    build_experimental_config,
+    build_initial_config,
+    build_profiles_config,
+)
 from armada_control.display_orientation import get_display_orientation, set_display_orientation
-from armada_control.power import save_power_config
+from armada_control.power import patch_power_config, save_power_config, save_power_profile
 from armada_control.rgb import get_rgb, set_rgb
 from armada_control.steam import compat_mapped_appids, installed_games
 from armada_control.system import (
@@ -25,7 +32,7 @@ from armada_control.system import (
     swipe_gestures_enabled,
     swipe_gestures_in_game_enabled,
 )
-from armada_control.tweaks import load_compat_applied, save_compat_applied, save_tweaks
+from armada_control.tweaks import load_compat_applied, patch_tweaks, save_compat_applied, save_tweaks
 from armada_control.fan_curves import get_state as get_fans_state, save_all as save_fan_curves, save_charging_pwm
 from armada_control.fan_sensors import get_current_temp
 from armada_control.home_power import HomePower
@@ -104,6 +111,21 @@ class Plugin:
     async def get_config(self):
         return await asyncio.to_thread(build_config, False)
 
+    async def get_initial_config(self):
+        return await asyncio.to_thread(build_initial_config)
+
+    async def get_profiles_config(self):
+        return await asyncio.to_thread(build_profiles_config)
+
+    async def get_device_config(self):
+        return await asyncio.to_thread(build_device_config)
+
+    async def get_experimental_config(self):
+        return await asyncio.to_thread(build_experimental_config)
+
+    async def get_about_config(self):
+        return await asyncio.to_thread(build_about_config)
+
     async def get_installed_games(self):
         return await asyncio.to_thread(installed_games)
 
@@ -114,9 +136,19 @@ class Plugin:
         await asyncio.to_thread(save_power_config, data)
         return await self.get_config()
 
+    async def patch_power_config(self, changes):
+        return {"power": await asyncio.to_thread(patch_power_config, changes)}
+
+    async def save_power_profile(self, profile_id, profile):
+        power = await asyncio.to_thread(save_power_profile, profile_id, profile)
+        return await asyncio.to_thread(build_profiles_config, power)
+
     async def save_tweaks(self, data):
         await asyncio.to_thread(save_tweaks, data)
         return await self.get_config()
+
+    async def patch_tweaks(self, changes):
+        return {"tweaks": await asyncio.to_thread(patch_tweaks, changes)}
 
     async def get_compat_applied(self):
         return await asyncio.to_thread(load_compat_applied)

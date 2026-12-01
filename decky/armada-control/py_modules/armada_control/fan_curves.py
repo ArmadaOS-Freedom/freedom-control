@@ -1,16 +1,14 @@
 import configparser
 import re
-import tempfile
 from pathlib import Path
 
 from .power import ensure_extreme_profile
+from .power_config import FACTORY_POWER_CONFIG, POWER_CONFIG, POWER_CONFIG_LOCK, render_config
 from .privileged import call
 from .fan_sensors import get_current_temp
 
 # Shared with Armada Control: only owns [fan_curve.*] sections and [fan]'s
 # ramp/smoothing/min_pwm/charging_pwm keys; forces min_pwm to 0 when any curve's fan-stopped.
-POWER_CONFIG = Path("/etc/armada/power-profiles.conf")
-FACTORY_POWER_CONFIG = Path("/usr/share/armada/power-profiles.conf")
 # Profile armada-powerd is actually running (may differ from [general] default_profile).
 STATE_FILE = Path("/var/lib/armada/powerd.state")
 PROFILE_NAMES = ("eco", "balanced", "performance", "extreme")
@@ -265,36 +263,32 @@ def render_all(fan_curves, fan_settings):
     min_pwm_edited = effective_min_pwm != factory_min_pwm
     set_or_clear(parser, "fan", "min_pwm", effective_min_pwm, min_pwm_edited)
 
-    with tempfile.TemporaryFile("w+", encoding="utf-8") as f:
-        parser.write(f)
-        f.seek(0)
-        return f.read()
+    return render_config(parser)
 
 
 def save_charging_pwm(pwm):
     pwm = int(pwm)
     if not (MIN_PWM <= pwm <= MAX_PWM):
         raise ValueError(f"charging_pwm out of range: {pwm}")
-    parser = _read(POWER_CONFIG)
-    factory = _read(FACTORY_POWER_CONFIG).getint("fan", "charging_pwm", fallback=0)
-    set_or_clear(parser, "fan", "charging_pwm", pwm, pwm != factory)
-    with tempfile.TemporaryFile("w+", encoding="utf-8") as f:
-        parser.write(f)
-        f.seek(0)
-        call("write_config", name="power", text=f.read())
+    with POWER_CONFIG_LOCK:
+        parser = _read(POWER_CONFIG)
+        factory = _read(FACTORY_POWER_CONFIG).getint("fan", "charging_pwm", fallback=0)
+        set_or_clear(parser, "fan", "charging_pwm", pwm, pwm != factory)
+        call("write_config", name="power", text=render_config(parser))
     return pwm
 
 
 def save_all(fan_curves, fan_settings):
-    state = get_state()
-    used_by = {}
-    for profile_name, profile in state["profiles"].items():
-        used_by.setdefault(profile["fan_curve"], []).append(profile["label"])
-    normalized = _normalize_curves(fan_curves)
-    for removed in set(state["fanCurves"]) - set(normalized):
-        if removed in used_by:
-            names = ", ".join(used_by[removed])
-            raise ValueError(f"can't remove '{removed}': still assigned to {names} on the Power tab")
-    rendered = render_all(fan_curves, fan_settings)
-    call("write_config", name="power", text=rendered)
-    return get_state()
+    with POWER_CONFIG_LOCK:
+        state = get_state()
+        used_by = {}
+        for profile_name, profile in state["profiles"].items():
+            used_by.setdefault(profile["fan_curve"], []).append(profile["label"])
+        normalized = _normalize_curves(fan_curves)
+        for removed in set(state["fanCurves"]) - set(normalized):
+            if removed in used_by:
+                names = ", ".join(used_by[removed])
+                raise ValueError(f"can't remove '{removed}': still assigned to {names} on the Power tab")
+        rendered = render_all(fan_curves, fan_settings)
+        call("write_config", name="power", text=rendered)
+        return get_state()
