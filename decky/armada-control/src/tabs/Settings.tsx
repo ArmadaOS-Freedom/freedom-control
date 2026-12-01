@@ -29,6 +29,7 @@ import {
   getLowPowerDownloadSettings,
   setLowPowerDownloadsEnabled as applyLowPowerDownloadsEnabled,
   setLowPowerDownloadsOnBattery as applyLowPowerDownloadsOnBattery,
+  subscribeLowPowerDownloadSettings,
   type LowPowerDownloadSettings,
 } from "../lib/lowPowerDownloads";
 import type { PanelConfig } from "../types";
@@ -76,11 +77,16 @@ export function Settings({ config, setConfig }: {
   }, []);
 
   useEffect(() => {
-    try {
-      setLowPowerDownloads(getLowPowerDownloadSettings());
-    } catch (error) {
-      setLowPowerDownloads({ enabled: false, onBattery: false });
-    }
+    const refresh = () => {
+      try {
+        setLowPowerDownloads(getLowPowerDownloadSettings());
+      } catch (error) {
+        setLowPowerDownloads({ enabled: false, onBattery: false });
+      }
+    };
+    const unsubscribe = subscribeLowPowerDownloadSettings(refresh);
+    refresh();
+    return unsubscribe;
   }, []);
 
   useEffect(() => {
@@ -251,29 +257,25 @@ export function Settings({ config, setConfig }: {
       setSleepLogsSaving(false);
     }
   };
-  /** Save the master low-power download toggle, rolling back on failure. */
+  /** Save the master low-power download toggle. */
   const setLowPowerDownloadsEnabled = async (enabled: boolean) => {
     if (lowPowerDownloadsSaving) return;
-    setLowPowerDownloads((current) => (current ? { ...current, enabled } : current));
     setLowPowerDownloadsSaving(true);
     try {
       await applyLowPowerDownloadsEnabled(enabled);
     } catch (error) {
-      setLowPowerDownloads((current) => (current ? { ...current, enabled: !enabled } : current));
       toaster.toast({ title: t("settings.lowPowerDownloadsError"), body: String(error) });
     } finally {
       setLowPowerDownloadsSaving(false);
     }
   };
-  /** Save the on-battery low-power download toggle, rolling back on failure. */
+  /** Save the on-battery low-power download toggle. */
   const setLowPowerDownloadsOnBattery = async (onBattery: boolean) => {
     if (lowPowerDownloadsBatterySaving) return;
-    setLowPowerDownloads((current) => (current ? { ...current, onBattery } : current));
     setLowPowerDownloadsBatterySaving(true);
     try {
       await applyLowPowerDownloadsOnBattery(onBattery);
     } catch (error) {
-      setLowPowerDownloads((current) => (current ? { ...current, onBattery: !onBattery } : current));
       toaster.toast({ title: t("settings.lowPowerDownloadsError"), body: String(error) });
     } finally {
       setLowPowerDownloadsBatterySaving(false);

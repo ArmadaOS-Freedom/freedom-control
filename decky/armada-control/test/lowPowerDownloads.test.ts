@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as lowPowerDownloads from "../src/lib/lowPowerDownloads.ts";
 import {
   isDownloadActive,
   registerLowPowerDownloadEntry,
@@ -353,4 +354,102 @@ test("a sleep request passes through while the confirm modal is already open", (
   assert.deepEqual(calls, [["second"]]);
   unregister();
   assert.equal(store.InitiateSleep, original);
+});
+
+function settingsStoreFixture() {
+  const native: Record<string, boolean> = {
+    system_enable_low_power_downloads: false,
+    system_allow_battery_low_power_downloads: false,
+  };
+  const listeners = new Set<() => void>();
+  const writes: Array<[string, boolean]> = [];
+  let response = Promise.resolve();
+  let unregistered = 0;
+  (globalThis as any).window = {
+    SteamClient: { Settings: {
+      RegisterForSettingsArrayChanges(callback: () => void) {
+        listeners.add(callback);
+        return { unregister() { unregistered++; listeners.delete(callback); } };
+      },
+    } },
+    settingsStore: { GetClientSetting: (key: string) => [
+      native[key],
+      (value: boolean) => { writes.push([key, value]); return response; },
+    ] },
+  };
+  return {
+    writes,
+    respond: (promise: Promise<void>) => { response = promise; },
+    notify(next: Partial<typeof native>) {
+      for (const listener of listeners) listener();
+      Object.assign(native, next);
+    },
+    get unregistered() { return unregistered; },
+  };
+}
+
+test("follows settled Steam settings and ignores updates after cleanup", async () => {
+  const app = settingsStoreFixture();
+  const observed: LowPowerDownloadSettings[] = [];
+  const stop = lowPowerDownloads.subscribeLowPowerDownloadSettings(() => {
+    observed.push(lowPowerDownloads.getLowPowerDownloadSettings());
+  });
+  app.notify({ system_enable_low_power_downloads: true });
+  assert.deepEqual(observed, []);
+  await Promise.resolve();
+  assert.deepEqual(observed, [settings(true, false)]);
+
+  await setLowPowerDownloadsOnBattery(true);
+  assert.deepEqual(lowPowerDownloads.getLowPowerDownloadSettings(), settings(true, false));
+  app.notify({ system_allow_battery_low_power_downloads: true });
+  await Promise.resolve();
+  assert.deepEqual(observed.at(-1), settings(true, true));
+
+  const before = observed.length;
+  app.notify({ system_enable_low_power_downloads: false });
+  stop();
+  stop();
+  await Promise.resolve();
+  assert.equal(observed.length, before);
+  assert.equal(app.unregistered, 1);
+});
+
+test("serializes Steam settings writes, keeps the latest pending value and permits retry", async () => {
+  const app = settingsStoreFixture();
+  let finish!: () => void;
+  app.respond(new Promise<void>((resolve) => { finish = resolve; }));
+  const first = setLowPowerDownloadsEnabled(true);
+  const latest = setLowPowerDownloadsEnabled(false);
+  await Promise.resolve();
+  assert.equal(app.writes.length, 1);
+  assert.equal(lowPowerDownloads.getLowPowerDownloadSettings().enabled, false);
+  finish();
+  await Promise.all([first, latest]);
+  assert.deepEqual(app.writes, [
+    ["system_enable_low_power_downloads", true],
+    ["system_enable_low_power_downloads", false],
+  ]);
+
+  app.respond(Promise.reject(new Error("native failure")));
+  await assert.rejects(setLowPowerDownloadsEnabled(true), /native failure/);
+  assert.equal(lowPowerDownloads.getLowPowerDownloadSettings().enabled, false);
+  app.respond(Promise.resolve());
+  const retry = setLowPowerDownloadsEnabled(true);
+  app.notify({ system_enable_low_power_downloads: true });
+  await retry;
+  assert.equal(lowPowerDownloads.getLowPowerDownloadSettings().enabled, true);
+});
+
+test("cleanup preserves a later sleep handler and leaves its captured wrapper inert", () => {
+  const { calls, store, unregister } = installSleepPatch({
+    SystemPowerStore: { batteryState: { bHasBattery: true, eACState: 2, flLevel: 1 } },
+  });
+  const wrapped = store.InitiateSleep;
+  const other = (arg: string) => wrapped.call(store, arg);
+  store.InitiateSleep = other;
+  unregister();
+  assert.equal(store.InitiateSleep, other);
+  store.InitiateSleep("sleep");
+  assert.equal(store.ShowConfirmSleepModal, false);
+  assert.deepEqual(calls, [["sleep"]]);
 });
