@@ -131,7 +131,6 @@ const reactStubUrl = toModuleUrl(`
 
 const contentStubs = {
   "@decky/api": `export const toaster = { toast() {} };`,
-  "./lib/configSaveQueue": `export const waitForPendingSaves = async () => {};`,
   "@decky/ui": `export const Field = "Field";
 export const PanelSection = "PanelSection";
 export const Tabs = "Tabs";`,
@@ -139,15 +138,23 @@ export const Tabs = "Tabs";`,
 export const jsx = (type, props) => ({ type, props: props || {} });
 export const jsxs = jsx;
 export const jsxDEV = jsx;`,
-  "./backend": `export const getConfig = async () => ({});
+  "./backend": `export const getInitialConfig = async () => ({});
+export const getProfilesConfig = async () => ({});
+export const getExperimentalConfig = async () => ({});
+export const getDeviceConfig = async () => ({});
+export const getAboutConfig = async () => ({});
 export const getInstalledGames = async () => [];
 export const savePowerChanges = async () => {};
 export const saveTweakChanges = async () => {};`,
   "./components/RgbLighting": `export const RgbLighting = "RgbLighting";`,
+  "./components/TabNavigation": `export const TabNavigation = "TabNavigation";`,
+  "./components/widgets": `export const ButtonRow = "ButtonRow";`,
+  "./hooks/useBackendState": `export const useBackendState = () => ({ value: null, error: "", loading: true, refresh: async () => {} });`,
   "./hooks/useDebouncedSave": `export const useDebouncedSave = () => {};`,
   "./hooks/useLocale": `export const useLocale = () => globalThis.__tfLocale;`,
   "./i18n": `export const t = (key) => key;`,
-  "./icons": `export const tabIcons = { Compatibility: {}, Power: {}, Touch: {}, Fans: {}, RGB: {}, TF: {}, Advanced: {} };`,
+  "./icons": `export const tabIcons = { Compatibility: {}, Power: {}, Touch: {}, Fans: {}, RGB: {}, TF: {}, Advanced: {}, About: {} };`,
+  "./lib/configSaveQueue": `export const waitForPendingSaves = async () => {};`,
   "./lib/games": `export const currentGame = () => null;`,
   "./styles": `export const styles = "";`,
   "./tabs/Compatibility": `export const Compatibility = "Compatibility";`,
@@ -181,7 +188,7 @@ const contentJs = transpile(await readSource("../src/Content.tsx"), "Content.tsx
 );
 const { Content } = await import(asDataUrl(contentJs));
 
-// Element objects are { type, props }; a Tabs element carries its pages in the
+// Element objects are { type, props }; a TabNavigation element carries its pages in the
 // props.tabs list rather than in children, so both are followed.
 const walk = (node, visit) => {
   if (Array.isArray(node)) {
@@ -216,7 +223,7 @@ const baseConfig = { fanSupported: true, rgbSupported: true, installedGames: [],
 const mountContent = (locale, config = baseConfig) => {
   globalThis.__tfLocale = locale;
   globalThis.__tfHooks = {
-    states: ["Compatibility", config, "Loading"],
+    states: ["Compatibility", config, null],
     stateCursor: 0,
     refCursor: 0,
     refs: [],
@@ -233,21 +240,20 @@ const renderContent = () => {
 
 // The optional pages follow the device flags, and TF stays before Advanced.
 const full = tabsOf(mountContent("en"));
-assert.deepEqual(tabIds(full), ["Compatibility", "Power", "Touch", "Fans", "RGB", "TF", "Advanced"]);
+assert.deepEqual(tabIds(full), ["Compatibility", "Power", "Touch", "Fans", "RGB", "TF", "Advanced", "About"]);
 const bare = tabsOf(mountContent("en", { ...baseConfig, fanSupported: false, rgbSupported: false }));
-assert.deepEqual(tabIds(bare), ["Compatibility", "Power", "Touch", "TF", "Advanced"]);
+assert.deepEqual(tabIds(bare), ["Compatibility", "Power", "Touch", "TF", "Advanced", "About"]);
 const rgbOnly = tabsOf(mountContent("en", { ...baseConfig, fanSupported: false, rgbSupported: true }));
-assert.deepEqual(tabIds(rgbOnly), ["Compatibility", "Power", "Touch", "RGB", "TF", "Advanced"]);
+assert.deepEqual(tabIds(rgbOnly), ["Compatibility", "Power", "Touch", "RGB", "TF", "Advanced", "About"]);
 
 // A fresh default mount: Compatibility is active and the TF page is absent, so
 // no card probe or status poll can run before the tab is opened.
 let tabsElement = tabsOf(mountContent("en"));
-assert.ok(tabsElement, "Content renders a Tabs element once config is loaded");
+assert.ok(tabsElement, "Content renders a TabNavigation element once config is loaded");
 assert.equal(tabsElement.props.activeTab, "Compatibility");
-assert.equal(tfTabOf(tabsElement).content.props.children, null);
+assert.equal(tfTabOf(tabsElement).content, null);
 assert.equal(tfPages(tabsElement).length, 0);
-assert.equal(tfTabOf(tabsElement).title.props["aria-label"], tfI18n.translate("en", "tf.title"));
-assert.equal(tfTabOf(tabsElement).title.props.title, tfTabOf(tabsElement).title.props["aria-label"]);
+assert.equal(tfTabOf(tabsElement).title, tfI18n.translate("en", "tf.title"));
 
 // Activating the tab builds exactly one page with the mapped locale.
 tabsElement.props.onShowTab("TF");
@@ -255,14 +261,14 @@ tabsElement = tabsOf(renderContent());
 assert.equal(tabsElement.props.activeTab, "TF");
 let pages = tfPages(tabsElement);
 assert.equal(pages.length, 1);
-assert.equal(tfTabOf(tabsElement).content.props.children, pages[0]);
+assert.equal(tfTabOf(tabsElement).content, pages[0]);
 assert.equal(pages[0].props.locale, "en");
 
 // Switching away unmounts it again.
 tabsElement.props.onShowTab("Power");
 tabsElement = tabsOf(renderContent());
 assert.equal(tabsElement.props.activeTab, "Power");
-assert.equal(tfTabOf(tabsElement).content.props.children, null);
+assert.equal(tfTabOf(tabsElement).content, null);
 assert.equal(tfPages(tabsElement).length, 0);
 
 // Controller locale -> TF locale: only zh-CN is translated, every other
@@ -280,7 +286,7 @@ for (const [controllerLocale, expected] of [
   assert.equal(pages.length, 1, `${controllerLocale} mounts one TF page`);
   assert.equal(pages[0].props.locale, expected, `${controllerLocale} renders the TF page as ${expected}`);
   assert.equal(
-    tfTabOf(current).title.props["aria-label"],
+    tfTabOf(current).title,
     tfI18n.translate(expected, "tf.title"),
     `${controllerLocale} labels the TF tab in ${expected}`,
   );

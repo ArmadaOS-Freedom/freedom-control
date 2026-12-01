@@ -1,6 +1,6 @@
-import { ButtonItem, DropdownItem, PanelSectionRow, SliderField, ToggleField } from "@decky/ui";
+import { ButtonItem, DialogButton, gamepadDialogClasses, DropdownItem, PanelSectionRow, SliderField, ToggleField } from "@decky/ui";
 import type { ReactNode } from "react";
-import type { ButtonItemProps } from "@decky/ui";
+import type { ButtonItemProps, DialogButtonProps } from "@decky/ui";
 import type { DropdownChoice } from "../types";
 
 type Option = string | DropdownChoice;
@@ -11,6 +11,10 @@ export function ControlRow({ children }: { children: ReactNode }) {
 
 export function ButtonRow({ children, ...props }: ButtonItemProps) {
   return <ControlRow><ButtonItem {...props}>{children}</ButtonItem></ControlRow>;
+}
+
+export function CompactButton({ className = "", ...props }: DialogButtonProps) {
+  return <DialogButton {...props} className={`${gamepadDialogClasses.NoMinWidth} armada-compact-button ${className}`} />;
 }
 
 export function SelectEdit({ label, value, options, onChange, disabled, placeholder }: {

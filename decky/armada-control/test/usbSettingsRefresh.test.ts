@@ -38,12 +38,12 @@ function findToggleByLabel(rendered: any, labelMatcher: (s: string) => boolean):
 
 function createHarness(opts: {
   initialConfig: any;
-  getConfigImpl: (call: number) => any;
+  getExperimentalConfigImpl: (call: number) => any;
 }) {
   const toasts: Toast[] = [];
   const messages: Record<string, string> = {};
   const backendCalls: { fn: string; arg?: any }[] = [];
-  let getConfigCalls = 0;
+  let getExperimentalConfigCalls = 0;
 
   let state: any = { ...opts.initialConfig };
   const setConfig = (updater: any) => {
@@ -82,9 +82,9 @@ function createHarness(opts: {
   const noop = async (arg?: any) => arg;
   const backend: any = {
     getBottomScreenActive: async () => false,
-    getConfig: async () => {
-      getConfigCalls++;
-      return opts.getConfigImpl(getConfigCalls);
+    getExperimentalConfig: async () => {
+      getExperimentalConfigCalls++;
+      return opts.getExperimentalConfigImpl(getExperimentalConfigCalls);
     },
     getSleepLogsEnabled: async () => false,
     setBottomScreenBrightness: noop,
@@ -175,7 +175,7 @@ function createHarness(opts: {
     toasts,
     backendCalls,
     getState: () => state,
-    getConfigCalls: () => getConfigCalls,
+    getExperimentalConfigCalls: () => getExperimentalConfigCalls,
     render,
   };
 }
@@ -219,7 +219,7 @@ test("successful MTP stop with failing readback keeps MTP off, locks USB SSH pen
   const initial = baseConfig(true);
   const harness = createHarness({
     initialConfig: initial,
-    getConfigImpl: (call) => {
+    getExperimentalConfigImpl: (call) => {
       if (call === 1) throw new Error("config read failed");
       if (call === 2) throw new Error("config read failed again");
       return { ...baseConfig(false), usbNetworkEnabled: true };

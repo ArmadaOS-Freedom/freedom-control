@@ -1,6 +1,21 @@
 import type { TranslationKey } from "./en";
 
 export const zhCN = {
+  "common.loadError": "无法加载设置",
+  "common.retry": "重试",
+  "navigation.profiles": "配置文件",
+  "navigation.rgb": "RGB",
+  "navigation.settings": "设置",
+  "navigation.about": "关于",
+  "navigation.tabs": "Freedom Control 标签页",
+  "gameLibrary.gameTab": "游戏设置",
+  "gameLibrary.loadError": "无法加载已安装的游戏",
+  "gameLibrary.noResults": "未找到游戏",
+  "gameLibrary.search": "搜索游戏",
+  "gameLibrary.back": "返回",
+  "gameSettings.perGame": "单独游戏设置 ({count})",
+  "gameSettings.editDefaults": "编辑默认设置",
+  "gameSettings.defaults": "默认设置",
   "common.loading": "正在加载",
   "common.default": "默认",
   "common.native": "原生",

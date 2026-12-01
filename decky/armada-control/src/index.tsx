@@ -1,5 +1,5 @@
 import { definePlugin } from "@decky/api";
-import { getCompatApplied, getConfig, getInstalledGames, restoreHomePower, saveCompatApplied, suspendSwipeGestures, syncHomePower } from "./backend";
+import { getCompatApplied, getInitialConfig, getInstalledGames, restoreHomePower, saveCompatApplied, suspendSwipeGestures, syncHomePower } from "./backend";
 import { Content } from "./Content";
 import {
   configureCompatPolicy,
@@ -66,7 +66,7 @@ export default definePlugin(() => {
     .catch(() => ({ state: { appids: [] as string[], protonDefault: "" }, loaded: false }));
   // The CPU name display depends only on the device class, so it installs as
   // soon as the config arrives instead of waiting on the installed-games RPC.
-  const configRequest = getConfig();
+  const configRequest = getInitialConfig();
   configRequest
     .then(async (config) => {
       await (window as any).App.WaitForServicesInitialized();

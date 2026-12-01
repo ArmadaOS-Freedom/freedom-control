@@ -1,6 +1,21 @@
 import type { TranslationKey } from "./en";
 
 export const ptPT = {
+  "common.loadError": "Não foi possível carregar as definições",
+  "common.retry": "Tentar novamente",
+  "navigation.profiles": "Perfis",
+  "navigation.rgb": "RGB",
+  "navigation.settings": "Definições",
+  "navigation.about": "Sobre",
+  "navigation.tabs": "Separadores do Freedom Control",
+  "gameLibrary.gameTab": "Def. de jogos",
+  "gameLibrary.loadError": "Não foi possível carregar os jogos instalados",
+  "gameLibrary.noResults": "Nenhum jogo encontrado",
+  "gameLibrary.search": "Pesquisar jogos",
+  "gameLibrary.back": "Voltar",
+  "gameSettings.perGame": "Definições por jogo ({count})",
+  "gameSettings.editDefaults": "Editar definições predefinidas",
+  "gameSettings.defaults": "Definições predefinidas",
   "common.loading": "A carregar",
   "common.default": "Predefinição",
   "common.native": "Nativo",

@@ -21,6 +21,12 @@ function Icon({ path, size = 20 }: { path: ReactNode; size?: number }) {
 const TAB_ICON_SIZE = 18;
 
 export const tabIcons = {
+  About: (
+    <Icon size={TAB_ICON_SIZE} path={<>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 11v6m0-10h.01" />
+    </>} />
+  ),
   Compatibility: (
     <Icon
       size={TAB_ICON_SIZE}

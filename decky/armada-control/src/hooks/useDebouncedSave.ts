@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { MutableRefObject, Dispatch, SetStateAction } from "react";
-import type { Config } from "../types";
+import type { Config, PanelConfig } from "../types";
 import { queueConfigSave, registerPendingConfigSave } from "../lib/configSaveQueue";
 import { reconcileSavedConfig } from "../lib/configReconcile";
 
@@ -13,11 +13,11 @@ interface SaveJob<T> {
 }
 
 interface DebouncedSaveOptions<K extends SaveField> {
-  config: Config | null;
+  config: PanelConfig | null;
   field: K;
   snapshot: MutableRefObject<string>;
   save: (value: Config[K], baseline: Config[K]) => Promise<Pick<Config, K>>;
-  setConfig: Dispatch<SetStateAction<Config | null>>;
+  setConfig: Dispatch<SetStateAction<PanelConfig | null>>;
   onError?: (error: unknown) => void;
   delay?: number;
 }
@@ -40,7 +40,9 @@ export function useDebouncedSave<K extends SaveField>(options: DebouncedSaveOpti
     const { config, field, snapshot, save, setConfig } = latest.current;
     if (!config || !snapshot.current) return;
 
-    const submitted = config[field];
+    const fields: Partial<Config> = config;
+    const submitted = fields[field];
+    if (submitted === undefined) return;
     const predecessor = queued.current;
     const job: SaveJob<Config[K]> = { submitted, origin: JSON.parse(snapshot.current), committed: false };
     queued.current = job;
@@ -57,9 +59,9 @@ export function useDebouncedSave<K extends SaveField>(options: DebouncedSaveOpti
         snapshot.current = JSON.stringify(saved);
         job.committed = true;
         if (mounted.current) {
-          setConfig((current) => current && {
-            ...current,
-            [field]: reconcileSavedConfig(submitted, saved, current[field]),
+          setConfig((current) => {
+            if (current?.[field] === undefined) return current;
+            return { ...current, [field]: reconcileSavedConfig(submitted, saved, current[field]) };
           });
         }
       });

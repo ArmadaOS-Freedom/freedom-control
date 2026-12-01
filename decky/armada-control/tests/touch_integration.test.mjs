@@ -362,7 +362,6 @@ const reactStubUrl = toModuleUrl(`
 
 const contentStubs = {
   "@decky/api": `export const toaster = { toast() {} };`,
-  "./lib/configSaveQueue": `export const waitForPendingSaves = async () => {};`,
   "@decky/ui": `export const Field = "Field";
 export const PanelSection = "PanelSection";
 export const Tabs = "Tabs";`,
@@ -370,15 +369,23 @@ export const Tabs = "Tabs";`,
 export const jsx = (type, props) => ({ type, props: props || {} });
 export const jsxs = jsx;
 export const jsxDEV = jsx;`,
-  "./backend": `export const getConfig = async () => ({});
+  "./backend": `export const getInitialConfig = async () => ({});
+export const getProfilesConfig = async () => ({});
+export const getExperimentalConfig = async () => ({});
+export const getDeviceConfig = async () => ({});
+export const getAboutConfig = async () => ({});
 export const getInstalledGames = async () => [];
 export const savePowerChanges = async () => {};
 export const saveTweakChanges = async () => {};`,
   "./components/RgbLighting": `export const RgbLighting = "RgbLighting";`,
+  "./components/TabNavigation": `export const TabNavigation = "TabNavigation";`,
+  "./components/widgets": `export const ButtonRow = "ButtonRow";`,
+  "./hooks/useBackendState": `export const useBackendState = () => ({ value: null, error: "", loading: true, refresh: async () => {} });`,
   "./hooks/useDebouncedSave": `export const useDebouncedSave = () => {};`,
   "./hooks/useLocale": `export const useLocale = () => globalThis.__touchControllerLocale;`,
   "./i18n": controllerI18nUrl,
-  "./icons": `export const tabIcons = { Compatibility: {}, Power: {}, Touch: {}, Fans: {}, RGB: {}, TF: {}, Advanced: {} };`,
+  "./icons": `export const tabIcons = { Compatibility: {}, Power: {}, Touch: {}, Fans: {}, RGB: {}, TF: {}, Advanced: {}, About: {} };`,
+  "./lib/configSaveQueue": `export const waitForPendingSaves = async () => {};`,
   "./lib/games": `export const currentGame = () => null;`,
   "./styles": `export const styles = "";`,
   "./tabs/Compatibility": `export const Compatibility = "Compatibility";`,
@@ -409,7 +416,7 @@ const contentJs = transpile(await readSource("../src/Content.tsx"), "Content.tsx
 );
 const { Content } = await import(asDataUrl(contentJs));
 
-// Element objects are { type, props }; a Tabs element carries its pages in the
+// Element objects are { type, props }; a TabNavigation element carries its pages in the
 // props.tabs list rather than in children, so both are followed.
 const walk = (node, visit) => {
   if (Array.isArray(node)) {
@@ -449,7 +456,7 @@ const mountContent = (locale, config = baseConfig) => {
   globalThis.__touchControllerLocale = locale;
   controllerI18n.setCurrentLocale(locale);
   globalThis.__touchHooks = {
-    states: ["Compatibility", config, "Loading"],
+    states: ["Compatibility", config, null],
     stateCursor: 0,
     refCursor: 0,
     refs: [],
@@ -460,28 +467,22 @@ const mountContent = (locale, config = baseConfig) => {
 // Touch sits after Power, ahead of the optional pages, TF and Advanced; every
 // previous page keeps its place and Compatibility stays the default.
 const full = tabsOf(mountContent("en"));
-assert.deepEqual(tabIds(full), ["Compatibility", "Power", "Touch", "Fans", "RGB", "TF", "Advanced"]);
+assert.deepEqual(tabIds(full), ["Compatibility", "Power", "Touch", "Fans", "RGB", "TF", "Advanced", "About"]);
 const bare = tabsOf(mountContent("en", { ...baseConfig, fanSupported: false, rgbSupported: false }));
-assert.deepEqual(tabIds(bare), ["Compatibility", "Power", "Touch", "TF", "Advanced"]);
+assert.deepEqual(tabIds(bare), ["Compatibility", "Power", "Touch", "TF", "Advanced", "About"]);
 const rgbOnly = tabsOf(mountContent("en", { ...baseConfig, fanSupported: false, rgbSupported: true }));
-assert.deepEqual(tabIds(rgbOnly), ["Compatibility", "Power", "Touch", "RGB", "TF", "Advanced"]);
+assert.deepEqual(tabIds(rgbOnly), ["Compatibility", "Power", "Touch", "RGB", "TF", "Advanced", "About"]);
 
-// Every page keeps the same plain, auto-height body wrapper; the Touch page no
-// longer opts into a height chain. This is element structure, not a layout
-// measurement; the real geometry is checked on the device DOM.
-const bodyClass = (tabsEl, id) => tabById(tabsEl, id).content.props.className;
-for (const id of ["Compatibility", "Power", "Touch", "Fans", "RGB", "TF", "Advanced"]) {
-  assert.equal(bodyClass(full, id), "armada-control-tab-content", `${id} keeps the plain body`);
-}
+assert.equal(full.type, "TabNavigation", "carousel owns the active tab body");
 
 // A fresh mount keeps Compatibility active and renders no touch page, so no
 // state poll can run before the tab is opened.
 let tabsElement = tabsOf(mountContent("en"));
 assert.equal(tabsElement.props.activeTab, "Compatibility");
-assert.equal(tabById(tabsElement, "Touch").content.props.children, null);
+assert.equal(tabById(tabsElement, "Touch").content, null);
 assert.equal(touchPages(tabsElement).length, 0);
 assert.equal(
-  tabById(tabsElement, "Touch").title.props["aria-label"],
+  tabById(tabsElement, "Touch").title,
   controllerI18n.translate("en", "touch.title"),
 );
 
@@ -492,13 +493,13 @@ tabsElement = tabsOf(renderController());
 assert.equal(tabsElement.props.activeTab, "Touch");
 let pages = touchPages(tabsElement);
 assert.equal(pages.length, 1);
-assert.equal(tabById(tabsElement, "Touch").content.props.children, pages[0]);
+assert.equal(tabById(tabsElement, "Touch").content, pages[0]);
 assert.equal(pages[0].props.locale, "en");
 
 tabsElement.props.onShowTab("Power");
 tabsElement = tabsOf(renderController());
 assert.equal(tabsElement.props.activeTab, "Power");
-assert.equal(tabById(tabsElement, "Touch").content.props.children, null);
+assert.equal(tabById(tabsElement, "Touch").content, null);
 assert.equal(touchPages(tabsElement).length, 0);
 
 // Controller locale -> touch language: only zh-CN is translated, every other
@@ -516,7 +517,7 @@ for (const [controllerLocale, expected] of [
   assert.equal(pages.length, 1, `${controllerLocale} mounts one touch page`);
   assert.equal(pages[0].props.locale, expected, `${controllerLocale} renders the touch page as ${expected}`);
   assert.equal(
-    tabById(current, "Touch").title.props["aria-label"],
+    tabById(current, "Touch").title,
     controllerI18n.translate(controllerLocale, "touch.title"),
     `${controllerLocale} labels the touch tab in its own language`,
   );

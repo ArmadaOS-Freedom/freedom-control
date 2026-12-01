@@ -4,7 +4,7 @@ import type { Dispatch, SetStateAction } from "react";
 import { ButtonRow, SelectEdit, SliderEdit } from "../components/widgets";
 import { t, translateLabel } from "../i18n";
 import { clone, titleCase, update } from "../lib/util";
-import type { Config, PowerProfile } from "../types";
+import type { Config, PanelConfig, PowerProfile } from "../types";
 
 const underclocks = [
   { data: "none", label: "None" },
@@ -13,7 +13,7 @@ const underclocks = [
   { data: "large", label: "Large" },
 ];
 
-export function Power({ config, setConfig }: { config: Config; setConfig: Dispatch<SetStateAction<Config | null>> }) {
+export function Power({ config, setConfig }: { config: PanelConfig & Pick<Config, "power" | "powerDefaults">; setConfig: Dispatch<SetStateAction<PanelConfig | null>> }) {
   const [profile, setProfile] = useState(config.power.general.default_profile || "balanced");
   const p = config.power.profiles[profile] || ({} as PowerProfile);
   const profiles = Object.entries(config.power.profiles || {}).map(([name, profile]) => ({
@@ -25,13 +25,14 @@ export function Power({ config, setConfig }: { config: Config; setConfig: Dispat
     label: translateLabel(curve.label || titleCase(name)),
   }));
   const setProfileValue = (name: string, value: any) => {
-    setConfig((current) => (current ? update(current, ["power", "profiles", profile, name], value) : current));
+    setConfig((current) => (current?.power ? update(current, ["power", "profiles", profile, name], value) : current));
   };
   const setGpuValue = (name: string, value: any) => {
     setConfig((current) => {
       if (!current) return current;
       const next = clone(current);
-      const target: any = next.power.profiles[profile];
+      const target: any = next.power?.profiles[profile];
+      if (!target) return current;
       target[name] = value;
       if (name === "gpu_min" && Number(value) > Number(target.gpu_max || 0)) {
         target.gpu_max = value;
@@ -45,7 +46,7 @@ export function Power({ config, setConfig }: { config: Config; setConfig: Dispat
   const resetProfile = () => {
     const defaults = config.powerDefaults?.profiles?.[profile];
     if (!defaults) return;
-    setConfig((current) => (current ? update(current, ["power", "profiles", profile], defaults) : current));
+    setConfig((current) => (current?.power ? update(current, ["power", "profiles", profile], defaults) : current));
   };
   const underclockLevel = p.cpu_underclock || "";
   const supportsUnderclockPresets = !!config.power.underclocks?.[config.cpuDeviceClass];
