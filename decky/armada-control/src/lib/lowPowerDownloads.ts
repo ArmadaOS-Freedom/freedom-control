@@ -6,6 +6,15 @@ const AC_DISCONNECTED = 1;
 const AC_CONNECTED = 2;
 const AC_CONNECTED_SLOW = 3;
 const MIN_BATTERY_LEVEL = 0.2;
+const writes = new Map<string, { value: boolean }>();
+const observers = new Set<() => void>();
+let writeTail: Promise<void> = Promise.resolve();
+
+function settingValue(key: string): boolean {
+  return writes.get(key)?.value ?? !!clientSetting(key)[0];
+}
+
+const notify = () => { for (const observer of observers) observer(); };
 
 export interface LowPowerDownloadSettings {
   enabled: boolean;
@@ -29,16 +38,43 @@ function clientSetting(key: string): [any, ((value: any) => unknown) | undefined
   return [setting?.[0], setting?.[1]];
 }
 
-/** Return the stored low-power download toggles; unset values read as false. */
+/** Read Steam settings and any write that has not settled yet. */
 export function getLowPowerDownloadSettings(): LowPowerDownloadSettings {
-  return { enabled: !!clientSetting(ENABLED_KEY)[0], onBattery: !!clientSetting(BATTERY_KEY)[0] };
+  return { enabled: settingValue(ENABLED_KEY), onBattery: settingValue(BATTERY_KEY) };
 }
 
-/** Write a boolean client setting through its Steam-provided setter. */
-async function setClientSetting(key: string, value: boolean): Promise<void> {
-  const setter = clientSetting(key)[1];
-  if (!setter) throw new Error("Steam settings are unavailable");
-  await Promise.resolve(setter(value));
+export function subscribeLowPowerDownloadSettings(onChange: () => void): () => void {
+  const settings = window.SteamClient?.Settings;
+  observers.add(onChange);
+  let active = true;
+  const subscription = settings?.RegisterForSettingsArrayChanges?.(() => {
+    // Steam updates its settings store in another native listener.
+    queueMicrotask(() => { if (active) onChange(); });
+  });
+  return () => {
+    if (!active) return;
+    active = false;
+    observers.delete(onChange);
+    subscription?.unregister?.();
+  };
+}
+
+function setClientSetting(key: string, value: boolean): Promise<void> {
+  const intent = { value };
+  writes.set(key, intent);
+  notify();
+  const request = writeTail.then(async () => {
+    try {
+      const setter = clientSetting(key)[1];
+      if (!setter) throw new Error("Steam settings are unavailable");
+      await Promise.resolve(setter(value));
+    } finally {
+      if (writes.get(key) === intent) writes.delete(key);
+      notify();
+    }
+  });
+  writeTail = request.catch(() => {});
+  return request;
 }
 
 /** Persist whether low-power downloads are offered at all. */
@@ -107,7 +143,10 @@ function shouldOffer(): boolean {
   const power = systemPowerState();
   if (!power) return false;
   return shouldOfferLowPowerDownload(
-    getLowPowerDownloadSettings(),
+    {
+      enabled: !!clientSetting(ENABLED_KEY)[0],
+      onBattery: !!clientSetting(BATTERY_KEY)[0],
+    },
     power,
     isDownloadActive(currentDownloadEntry()),
   );
@@ -131,17 +170,15 @@ export function registerLowPowerDownloadEntry(): () => void {
     if (stopped || !store?.InitiateSleep || !store.SetShowConfirmSleepModal) return false;
     const original = store.InitiateSleep;
     /** Show the confirm-sleep modal instead of sleeping when the offer applies. */
-    store.InitiateSleep = function (this: any, ...args: unknown[]) {
-      if (!this.ShowConfirmSleepModal && shouldOffer()) {
+    const wrapped = function (this: any, ...args: unknown[]) {
+      if (!stopped && !this.ShowConfirmSleepModal && shouldOffer()) {
         this.SetShowConfirmSleepModal(true);
         return;
       }
       return original.apply(this, args);
     };
-    /** Restore the original InitiateSleep. */
-    restore = () => {
-      store.InitiateSleep = original;
-    };
+    store.InitiateSleep = wrapped;
+    restore = () => { if (store.InitiateSleep === wrapped) store.InitiateSleep = original; };
     return true;
   };
   if (!install()) {
