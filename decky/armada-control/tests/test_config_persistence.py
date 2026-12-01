@@ -115,6 +115,19 @@ class PowerPersistenceTests(unittest.TestCase):
         self.assertEqual(result["profiles"]["performance"]["gpu_max"], "0.50")
         self.assertEqual(result["profiles"]["extreme"]["gpu_max"], "0.70")
 
+    def test_rounded_edit_does_not_clear_a_distinct_factory_value(self):
+        factory = configparser.ConfigParser()
+        factory.read(power.FACTORY_POWER_CONFIG, encoding="utf-8")
+        factory["profile.balanced"]["gpu_max"] = "0.604"
+        with power.FACTORY_POWER_CONFIG.open("w", encoding="utf-8") as target:
+            factory.write(target)
+
+        result = power.patch_power_config([self.change("0.60")])
+        self.assertEqual(result["profiles"]["balanced"]["gpu_max"], "0.60")
+        saved = configparser.ConfigParser()
+        saved.read(self.override, encoding="utf-8")
+        self.assertEqual(saved["profile.balanced"]["gpu_max"], "0.60")
+
     def test_reject_gpu_range_made_invalid_by_rendering(self):
         with self.override.open("a", encoding="utf-8") as target:
             target.write("[profile.balanced]\ngpu_min=0.604\ngpu_max=0.70\n")

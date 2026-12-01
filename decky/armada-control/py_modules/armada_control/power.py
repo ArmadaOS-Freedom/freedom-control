@@ -177,10 +177,15 @@ def render_power(data, factory, paths=None, extreme_values=None):
         if not keys:
             continue
         overrides = profile_overrides(data["profiles"][name])
-        defaults = profile_overrides(factory["profiles"][name])
+        defaults = factory["profiles"][name]
+        changed = {
+            key for key in keys
+            if (float(overrides[key]) != float(defaults[key]) if key in NUMERIC_KEYS
+                else overrides[key] != defaults[key])
+        }
         for key in keys:
-            changed = (overrides != defaults) if paths is None else (overrides[key] != defaults[key])
-            set_or_clear(parser, f"profile.{name}", key, overrides[key], name == "extreme" or changed)
+            keep = name == "extreme" or (bool(changed) if paths is None else key in changed)
+            set_or_clear(parser, f"profile.{name}", key, overrides[key], keep)
 
     for section in ("general", *(f"profile.{name}" for name in PROFILES)):
         if parser.has_section(section) and not parser.options(section):
