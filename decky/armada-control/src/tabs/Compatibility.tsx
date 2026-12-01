@@ -9,17 +9,20 @@ import {
   TextField,
   showModal,
 } from "@decky/ui";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { getCompatMappedAppids, reapplyPerf, restartGameMode, saveCompatApplied } from "../backend";
 import { ButtonRow, ControlRow, SelectEdit, SliderEdit, ToggleRow } from "../components/widgets";
 import { ArmadaModalRoot } from "../components/ArmadaModalRoot";
+import { SteamNavigation } from "../components/SteamNavigation";
+import type { NavigationHandle } from "../components/SteamNavigation";
+import type { BackendState } from "../hooks/useBackendState";
 import { getCurrentLocale, t, translateLabel } from "../i18n";
 import { findPreset, localized, resolveEnvValues } from "../lib/envPresets";
 import { getAppResolution, getGlobalResolution, initializeGlobalResolution, resolutionOptions, setGlobalResolution } from "../lib/steamSettings";
 import { clone } from "../lib/util";
 import { normalizeSchedulerSelection } from "../lib/schedulerSelection";
-import { availableGames, editTargetOptions } from "../lib/games";
+import { availableGames, gameDisplayName } from "../lib/games";
 import {
   FOLLOW_STEAM_COMPAT,
   USE_DEFAULT_COMPAT,
@@ -40,7 +43,7 @@ import {
   specifyCompatTool,
 } from "../lib/steamCompat";
 import type { CompatTool } from "../lib/steamCompat";
-import type { Config, EnvPreset, TurnipDriver } from "../types";
+import type { PanelConfig, EnvPreset, GameRef, InstalledGame, TurnipDriver } from "../types";
 
 const PERF_KEYS = [
   "cores", "wineTopology", "nice", "gamescopeCores",
@@ -245,11 +248,32 @@ function EnvVarModal({
   );
 }
 
-export function Compatibility({ config, setConfig, flushTweaks }: {
-  config: Config;
-  setConfig: Dispatch<SetStateAction<Config | null>>;
+export function Compatibility({ config, setConfig, flushTweaks, library, onBackChange }: {
+  config: PanelConfig;
+  setConfig: Dispatch<SetStateAction<PanelConfig | null>>;
   flushTweaks: () => Promise<void>;
+  library: BackendState<InstalledGame[]>;
+  onBackChange: (handler: (() => void) | null) => void;
 }) {
+  const [target, setTarget] = useState<"library" | "defaults" | GameRef>("library");
+  const [query, setQuery] = useState("");
+  const view = useRef<NavigationHandle>(null);
+  const moveFocus = useRef(false);
+  const editing = target !== "library";
+  const openTarget = useCallback((next: "library" | "defaults" | GameRef) => {
+    moveFocus.current = true;
+    setTarget(next);
+  }, []);
+  const back = useCallback(() => openTarget("library"), [openTarget]);
+  useEffect(() => {
+    onBackChange(editing ? back : null);
+    return () => onBackChange(null);
+  }, [back, editing, onBackChange]);
+  useLayoutEffect(() => {
+    if (!moveFocus.current) return;
+    moveFocus.current = false;
+    view.current?.TakeFocus();
+  }, [editing]);
   const [resolution, setResolution] = useState("Default");
   const [defaultResolution, setDefaultResolution] = useState(getGlobalResolution);
   const [initializingResolution, setInitializingResolution] = useState(true);
@@ -282,13 +306,18 @@ export function Compatibility({ config, setConfig, flushTweaks }: {
   const activeGlobalTool = !globalTool || globalToolMissing ? resolvedDefaultTool : globalTool;
   const runtimeGame = config.game;
   const games = availableGames(config);
-  const selectedGame = config.selectedGame || runtimeGame || null;
-  const game = selectedGame;
+  if (runtimeGame?.appid && !games.some((item) => item.appid === runtimeGame.appid)) games.unshift(runtimeGame);
+  const search = query.trim().toLocaleLowerCase();
+  const configuredGames = games.filter((item) => item.appid === runtimeGame?.appid || Object.prototype.hasOwnProperty.call(config.tweaks.games, item.appid));
+  const visibleGames = search ? games.filter((item) => gameDisplayName(item).toLocaleLowerCase().includes(search)) : configuredGames;
+  const game = typeof target === "object" ? target : null;
   const selectedAppidRef = useRef("");
   const activeGlobalToolRef = useRef(activeGlobalTool);
   activeGlobalToolRef.current = activeGlobalTool;
   selectedAppidRef.current = game?.appid || "";
   const tweaks = config.tweaks;
+  const tweaksRef = useRef(tweaks);
+  tweaksRef.current = tweaks;
   const apps = window.SteamClient?.Apps;
   const persistHandledGames = () => saveCompatApplied(handledGameAppids()).catch(() => {});
   // null means the pin state could not be established, which callers must not read as "none".
@@ -526,19 +555,6 @@ export function Compatibility({ config, setConfig, flushTweaks }: {
       />,
     );
   };
-  const gameOptions = editTargetOptions(config);
-  // "" is the explicit Default target, not "nothing selected"; store a sentinel
-  // so it doesn't fall back to the running game in the selectedGame derivation.
-  const setSelectedGame = (appid: any) => {
-    const id = String(appid);
-    if (!id) {
-      setConfig((current) => (current ? { ...current, selectedGame: { appid: "", name: "Default" } } : current));
-      return;
-    }
-    const saved = games.find((candidate) => candidate.appid === id);
-    setConfig((current) => (current ? { ...current, selectedGame: saved || null } : current));
-  };
-
   const toolOptions = [
     { data: FOLLOW_STEAM_COMPAT, label: t("compatibility.followSteam") },
     ...compatTools.map((tool) => ({ data: tool.id, label: tool.label })),
@@ -862,10 +878,45 @@ export function Compatibility({ config, setConfig, flushTweaks }: {
     </>
   );
 
+  if (!editing) {
+    return (
+      <SteamNavigation navRef={view} flow-children="column" noFocusRing>
+        <PanelSection title={t("gameSettings.defaults")}>
+          <ButtonRow layout="below" onClick={() => openTarget("defaults")}>{t("gameSettings.editDefaults")}</ButtonRow>
+        </PanelSection>
+        <PanelSection title={t("gameSettings.perGame", { count: configuredGames.length })}>
+          {games.length > 0 && <SelectEdit
+            value=""
+            placeholder={t("compatibility.editGameProfile")}
+            options={games.map((item) => ({ data: item.appid, label: gameDisplayName(item) }))}
+            onChange={(appid) => {
+              const selected = games.find((item) => item.appid === appid);
+              if (selected) openTarget(selected);
+            }}
+          />}
+          {library.error && <>
+            <Field label={t("gameLibrary.loadError")} description={library.error} />
+            <ButtonRow layout="below" onClick={() => { void library.refresh(); }}>{t("common.retry")}</ButtonRow>
+          </>}
+          {library.loading && library.value === null && <Field label={t("common.loading")} />}
+          {games.length > 0 && <ControlRow>
+            <TextField label={t("gameLibrary.search")} value={query} onChange={(event) => setQuery(event.target.value)} />
+          </ControlRow>}
+          {visibleGames.map((item) => (
+            <ButtonRow key={item.appid} layout="below" onClick={() => openTarget(item)}>
+              <span className="armada-game-target-label">{gameDisplayName(item)}</span>
+            </ButtonRow>
+          ))}
+          {library.value !== null && (search || games.length === 0) && visibleGames.length === 0 && <Field label={t("gameLibrary.noResults")} />}
+        </PanelSection>
+      </SteamNavigation>
+    );
+  }
+
   return (
-    <>
-      <PanelSection title={t("compatibility.editGameProfile")}>
-        <SelectEdit value={game?.appid || ""} options={gameOptions} onChange={setSelectedGame} />
+    <SteamNavigation navRef={view} flow-children="column" noFocusRing>
+      <PanelSection title={game ? gameDisplayName(game) : t("gameSettings.defaults")}>
+        <ButtonRow layout="below" onClick={back}>{t("gameLibrary.back")}</ButtonRow>
         <div className="armada-compat-note">{t("compatibility.nextLaunchNotice")}</div>
       </PanelSection>
       <PanelSection title={t("compatibility.gameProfileSettings")}>
@@ -956,6 +1007,6 @@ export function Compatibility({ config, setConfig, flushTweaks }: {
           </ButtonRow>
         </PanelSection>
       )}
-    </>
+    </SteamNavigation>
   );
 }

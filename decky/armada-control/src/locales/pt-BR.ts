@@ -1,6 +1,21 @@
 import type { TranslationKey } from "./en";
 
 export const ptBR = {
+  "common.loadError": "Não foi possível carregar as configurações",
+  "common.retry": "Tentar novamente",
+  "navigation.profiles": "Perfis",
+  "navigation.rgb": "RGB",
+  "navigation.settings": "Configurações",
+  "navigation.about": "Sobre",
+  "navigation.tabs": "Abas do Freedom Control",
+  "gameLibrary.gameTab": "Config. de jogos",
+  "gameLibrary.loadError": "Não foi possível carregar os jogos instalados",
+  "gameLibrary.noResults": "Nenhum jogo encontrado",
+  "gameLibrary.search": "Buscar jogos",
+  "gameLibrary.back": "Voltar",
+  "gameSettings.perGame": "Configurações por jogo ({count})",
+  "gameSettings.editDefaults": "Editar configurações padrão",
+  "gameSettings.defaults": "Configurações padrão",
   "common.loading": "Carregando",
   "common.default": "Padrão",
   "common.native": "Nativo",

@@ -1,10 +1,11 @@
 import { toaster } from "@decky/api";
-import { Field, PanelSection } from "@decky/ui";
+import { PanelSection } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import {
   getBottomScreenActive,
-  getConfig,
+  getDeviceConfig,
+  getExperimentalConfig,
   getSleepLogsEnabled,
   setBottomScreenBrightness as applyBottomScreenBrightness,
   setBottomScreenEnabled as applyBottomScreenEnabled,
@@ -31,7 +32,7 @@ import {
   subscribeLowPowerDownloadSettings,
   type LowPowerDownloadSettings,
 } from "../lib/lowPowerDownloads";
-import type { Config } from "../types";
+import type { PanelConfig } from "../types";
 
 const BOTTOM_SCREEN_BRIGHTNESS_DELAY_MS: number = 150;
 // Each apply reloads armada-powerd.
@@ -39,8 +40,8 @@ const CHARGING_FAN_DELAY_MS: number = 500;
 
 /** Settings tab: system, experimental and diagnostics panels. */
 export function Settings({ config, setConfig }: {
-  config: Config;
-  setConfig: Dispatch<SetStateAction<Config | null>>;
+  config: PanelConfig;
+  setConfig: Dispatch<SetStateAction<PanelConfig | null>>;
 }) {
   const [swipeGesturesSaving, setSwipeGesturesSaving] = useState(false);
   const [swipeGesturesInGameSaving, setSwipeGesturesInGameSaving] = useState(false);
@@ -53,14 +54,14 @@ export function Settings({ config, setConfig }: {
   const [usbSettingsSaving, setUsbSettingsSaving] = useState(false);
   const [usbSettingsRefreshFailed, setUsbSettingsRefreshFailed] = useState(false);
   const setBottomScreenBrightness = useDebouncedApply(
-    async () => (await getConfig()).bottomScreenBrightness,
+    async () => (await getExperimentalConfig()).bottomScreenBrightness,
     (value) => setConfig((current) => (current ? { ...current, bottomScreenBrightness: value } : current)),
     applyBottomScreenBrightness,
     t("settings.bottomScreenBrightnessError"),
     BOTTOM_SCREEN_BRIGHTNESS_DELAY_MS,
   );
   const setChargingFanPwm = useDebouncedApply(
-    async () => (await getConfig()).chargingFanPwm,
+    async () => (await getDeviceConfig()).chargingFanPwm,
     (value) => setConfig((current) => (current ? { ...current, chargingFanPwm: value } : current)),
     applyChargingFanPwm,
     t("settings.chargingFanSpeedError"),
@@ -125,7 +126,7 @@ export function Settings({ config, setConfig }: {
   };
   const refreshUsbSettings = async (notifyFailure = true) => {
     try {
-      const saved = await getConfig();
+      const saved = await getExperimentalConfig();
       setConfig((current) => (current ? {
         ...current,
         usbNetworkEnabled: saved.usbNetworkEnabled,
@@ -223,12 +224,12 @@ export function Settings({ config, setConfig }: {
   };
   const setDesktopMode = async (value: string) => {
     const previous = config.desktopMode || "desktop";
-    setConfig((current: Config | null) => (current ? { ...current, desktopMode: value } : current));
+    setConfig((current: PanelConfig | null) => (current ? { ...current, desktopMode: value } : current));
     try {
       const applied = await applyDesktopMode(value);
-      setConfig((current: Config | null) => (current ? { ...current, desktopMode: applied } : current));
+      setConfig((current: PanelConfig | null) => (current ? { ...current, desktopMode: applied } : current));
     } catch (error) {
-      setConfig((current: Config | null) => (current ? { ...current, desktopMode: previous } : current));
+      setConfig((current: PanelConfig | null) => (current ? { ...current, desktopMode: previous } : current));
       toaster.toast({ title: t("settings.desktopModeError"), body: String(error) });
     }
   }
@@ -330,7 +331,6 @@ export function Settings({ config, setConfig }: {
           />
         )}
         <ToggleRow label={t("settings.enableSsh")} value={!!config.sshEnabled} onChange={setSshEnabled} />
-        <Field label={t("settings.osVersion")} description={config.osVersion || t("common.unknown")} />
       </PanelSection>
       <PanelSection title={t("settings.experimental")}>
         {config.bottomScreenSupported && (
@@ -357,7 +357,7 @@ export function Settings({ config, setConfig }: {
         {config.fanSupported && config.cpuDeviceClass !== "SM8250" && (
           <SliderEdit
             label={t("settings.chargingFanSpeed")}
-            value={pwmToPercent(config.chargingFanPwm)}
+            value={pwmToPercent(config.chargingFanPwm ?? 0)}
             min={0}
             max={100}
             step={1}

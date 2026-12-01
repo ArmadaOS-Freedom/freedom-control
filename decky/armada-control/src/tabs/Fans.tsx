@@ -10,10 +10,10 @@ import { useCurrentTemp } from "../hooks/useCurrentTemp";
 import { useFanCurvesSave } from "../hooks/useFanCurvesSave";
 import { t } from "../i18n";
 import { clone } from "../lib/util";
-import type { Config, CurvesState } from "../types";
+import type { PanelConfig, CurvesState } from "../types";
 
 export function Fans({ setConfig }: {
-  setConfig: Dispatch<SetStateAction<Config | null>>;
+  setConfig: Dispatch<SetStateAction<PanelConfig | null>>;
 }) {
   const [saved, setSaved] = useState<CurvesState | null>(null);
   const [draft, setDraft] = useState<CurvesState | null>(null);
@@ -39,7 +39,7 @@ export function Fans({ setConfig }: {
 
   const syncSharedFanCurves = (next: CurvesState) => {
     setConfig((current) =>
-      current ? { ...current, power: { ...current.power, fan_curves: next.fanCurves } } : current,
+      current?.power ? { ...current, power: { ...current.power, fan_curves: next.fanCurves } } : current,
     );
   };
 

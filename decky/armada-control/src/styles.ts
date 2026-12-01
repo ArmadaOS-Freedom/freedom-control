@@ -1,51 +1,32 @@
-import { gamepadSliderClasses, gamepadTabbedPageClasses } from "@decky/ui";
+import { gamepadSliderClasses } from "@decky/ui";
+import { tabNavigationStyles } from "./components/TabNavigation.styles";
 
 export const styles = `
       .armada-control-tabs {
-        width: 100%;
-        height: 95vh;
-        min-width: 0;
-        min-height: 0;
-      }
-      .armada-control-tabs > div {
-        height: 100%;
-        min-height: 0;
-      }
-      .armada-control-tabs > div > div:first-child::before {
-        background: #0D141C;
-        box-shadow: none;
-        backdrop-filter: none;
-      }
-      .armada-control-tabs .${gamepadTabbedPageClasses.TabContents},
-      .armada-control-tabs .${gamepadTabbedPageClasses.TabContentsScroll},
-      .armada-control-tabs .armada-control-tab-content {
-        min-width: 0;
-      }
-      .armada-control-tabs .${gamepadTabbedPageClasses.TabContentsScroll} {
-        padding-left: 0;
-        padding-right: 0;
-      }
-      .armada-control-tabs [role="tablist"] {
-        display: flex;
-        flex-wrap: nowrap;
-        justify-content: center;
-      }
-      .armada-control-tabs [role="tab"] {
-        flex: 0 1 auto;
-        min-width: 0;
         box-sizing: border-box;
-        padding-left: 6px;
-        padding-right: 6px;
+        margin-block-start: calc(0px - var(--armada-native-content-padding, 0px));
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        min-height: 0;
         display: flex;
-        align-items: center;
-        justify-content: center;
+        flex-direction: column;
       }
-      .armada-control-tabs [role="tab"] svg {
-        display: block;
-        margin: 0;
+      ${tabNavigationStyles}
+      .armada-tab-panels {
+        min-width: 0;
+        padding-block-start: 1rem;
       }
       .armada-control-tabs .armada-control-tab-content {
-        padding-bottom: 24px;
+        min-width: 0;
+        padding-block-end: 24px;
+      }
+      .armada-game-target-label {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        text-align: start;
       }
       .armada-control-tabs .armada-rgb-hue .${gamepadSliderClasses.SliderTrack} {
         --left-track-color: #0000;

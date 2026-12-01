@@ -178,6 +178,8 @@ export interface Config {
   selectedGame?: GameRef | null;
 }
 
+export type PanelConfig = Pick<Config, "tweaks" | "installedGames" | "fexProfiles" | "envPresets" |
+  "cpuDeviceClass" | "rgbSupported" | "fanSupported" | "protonDefaults"> & Partial<Config>;
 export interface DropdownChoice {
   data: string;
   label: string;
