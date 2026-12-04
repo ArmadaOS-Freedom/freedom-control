@@ -21,6 +21,19 @@ export const styles = `
         min-width: 0;
         padding-block-end: 24px;
       }
+      .armada-slider-label {
+        display: flex;
+        flex-wrap: wrap;
+        flex: 1;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 4px 12px;
+      }
+      .armada-slider-value {
+        margin-inline-start: auto;
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+      }
       .armada-game-target-label {
         display: block;
         overflow: hidden;

@@ -7,6 +7,7 @@ from .system import (
     bottom_screen_enabled,
     device_env,
     fan_supported,
+    freq_limits,
     mtp_enabled,
     os_version,
     perf_info,
@@ -52,10 +53,11 @@ def build_initial_config(env=None, include_games=False, legacy=False):
     return result
 
 
-def build_profiles_config(power=None):
+def build_profiles_config(power=None, env=None):
     return {
         "power": parse_power() if power is None else power,
         "powerDefaults": factory_power_defaults(),
+        "freqLimits": freq_limits(env),
     }
 
 
@@ -101,7 +103,7 @@ def build_config(include_games=True):
     power = parse_power()
     return {
         **build_initial_config(env, include_games, legacy=True),
-        **build_profiles_config(power),
+        **build_profiles_config(power, env),
         **build_device_config(power),
         **build_experimental_config(env),
         **build_about_config(),

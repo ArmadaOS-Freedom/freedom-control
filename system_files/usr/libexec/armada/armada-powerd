@@ -5,6 +5,7 @@ import shutil
 import signal
 import shlex
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -30,6 +31,8 @@ PROFILES = ["eco", "balanced", "performance", "extreme"]
 STATE_FILE = Path("/var/lib/armada/powerd.state")
 FACTORY_CONFIG_FILE = Path("/usr/share/armada/power-profiles.conf")
 CONFIG_FILE = Path("/etc/armada/power-profiles.conf")
+QUIET_THERMAL_ROOT = Path("/sys/class/thermal")
+QUIET_BOOST_MARKER = Path("/run/armada/quiet-thermal-boost")
 FAN_SAFE_PWM = 128
 # Bounds live download-mode leases: each costs a pipe plus a main-loop watch,
 # and all bus calls are serialized, so one global cap suffices.
@@ -74,6 +77,15 @@ XML = f"""
     <method name="Resume"/>
     <method name="GetStatus">
       <arg type="a{{sv}}" name="status" direction="out"/>
+    </method>
+    <method name="GetExtremeThermalBoost">
+      <arg type="b" name="available" direction="out"/>
+      <arg type="b" name="active_extreme" direction="out"/>
+      <arg type="b" name="enabled" direction="out"/>
+    </method>
+    <method name="SetExtremeThermalBoost">
+      <arg type="b" name="enable" direction="in"/>
+      <arg type="b" name="enabled" direction="out"/>
     </method>
     <property name="AvailableProfiles" type="as" access="read"/>
     <property name="Profile" type="s" access="readwrite"/>
@@ -234,6 +246,25 @@ def require_ratio(parser, section, key):
     return clamp(parser.getfloat(section, key), 0.0, 1.0)
 
 
+def optional_mhz(parser, section, key):
+    value = parser.get(section, key, fallback="").strip()
+    if not value:
+        return None
+    try:
+        mhz = int(value)
+    except ValueError:
+        mhz = 0
+    if mhz <= 0:
+        print(f"armada-powerd: ignoring invalid {key}={value} in [{section}]", file=sys.stderr)
+        return None
+    return mhz
+
+
+def gpu_mhz_ceiling(mhz):
+    # An OPP displayed as 441 MHz can be 441.6 MHz in sysfs.
+    return (mhz + 1) * 1_000_000 - 1
+
+
 def fan_enable_mode(hwmon):
     # pwm-fan mode 3 also cuts the fan supply at duty 0 and in suspend; other
     # hwmon drivers treat 2 and up as automatic control, so keep manual 1.
@@ -269,9 +300,175 @@ def fan_safe_once():
     write_text(fan_hwmon / "pwm1", FAN_SAFE_PWM)
 
 
+class QuietThermalBoost:
+    """Own the TB323FU board CPU passive trips only for the active opt-in."""
+
+    DEVICE = "lenovo-tb323fu"
+    STOCK = tuple(range(43_000, 51_000, 1_000))
+    INVALID_TRIP = -274_000
+    DISABLED_TRIPS = (INVALID_TRIP,) * len(STOCK)
+    BOARD_LIMIT = 58_000
+
+    def __init__(self, device_id, thermal_root=None, marker=None):
+        self.device_id = device_id
+        self.thermal_root = Path(thermal_root if thermal_root is not None else QUIET_THERMAL_ROOT)
+        self.marker = Path(marker if marker is not None else QUIET_BOOST_MARKER)
+        self.active = False
+
+    def _zone(self):
+        zones = [
+            zone for zone in self.thermal_root.glob("thermal_zone*")
+            if read_text(zone / "type") == "quiet-thermal"
+        ]
+        if len(zones) != 1:
+            raise ValueError("The board thermal zone is unavailable or ambiguous")
+        return zones[0]
+
+    def _trips(self, zone):
+        trips = sorted(
+            node.with_name(node.name.removesuffix("_type") + "_temp")
+            for node in zone.glob("trip_point_*_type")
+            if read_text(node) == "passive"
+        )
+        if trips != [zone / f"trip_point_{index}_temp" for index in range(1, 9)]:
+            raise ValueError("Unexpected board thermal trip layout")
+        return trips
+
+    @staticmethod
+    def _require_cpu_bindings(quiet):
+        bound = False
+        for node in quiet.glob("cdev*"):
+            if not (node.is_symlink() and node.name.removeprefix("cdev").isdigit()):
+                continue
+            index = int(read_text(quiet / f"{node.name}_trip_point"))
+            if 1 <= index <= 8:
+                if read_text(node / "type") not in ("cpufreq-cpu0", "cpufreq-cpu6"):
+                    raise ValueError("The board thermal trips also control a non-CPU cooling device")
+                bound = True
+        if not bound:
+            raise ValueError("The board thermal trips do not control CPU frequency")
+
+    @staticmethod
+    def _board_temperature(zone):
+        value = int(read_text(zone / "temp"))
+        if not 0 < value < 150_000:
+            raise ValueError("Invalid board thermal sensor reading")
+        return value
+
+    def _require_cool(self, zone):
+        if self._board_temperature(zone) >= self.BOARD_LIMIT:
+            raise ValueError("Board temperature is too high")
+
+    @staticmethod
+    def _read_trips(trips):
+        return tuple(int(read_text(path)) for path in trips)
+
+    @classmethod
+    def _write_trip(cls, path, value):
+        # Older kernels accept a numeric invalid value without releasing votes.
+        # The explicit command fails on those kernels before changing the trip.
+        command = "disabled" if value == cls.INVALID_TRIP else value
+        if not write_text(path, command) or read_text(path) != str(value):
+            raise OSError(f"Failed to verify board thermal trip {path.name}")
+
+    def available(self):
+        if self.device_id != self.DEVICE or (self.marker.exists() and not self.active):
+            return False
+        try:
+            zone = self._zone()
+            trips = self._trips(zone)
+            self._require_cpu_bindings(trips[0].parent)
+            self._board_temperature(zone)
+            expected = self.DISABLED_TRIPS if self.active else self.STOCK
+            return self._read_trips(trips) == expected and all(
+                path.stat().st_mode & stat.S_IWUSR and os.access(path, os.W_OK) for path in trips
+            )
+        except (OSError, ValueError):
+            return False
+
+    def set_enabled(self, enabled):
+        if not enabled:
+            return self.restore()
+        if self.active:
+            self.guard()
+        if not self.available():
+            raise ValueError("The board thermal boost is unavailable")
+        zone = self._zone()
+        self._require_cool(zone)
+        if self.active:
+            return True
+        trips = self._trips(zone)
+        self._require_cpu_bindings(trips[0].parent)
+        if self._read_trips(trips) != self.STOCK:
+            raise ValueError("Board thermal trips changed before enabling")
+
+        self.marker.parent.mkdir(parents=True, exist_ok=True)
+        with self.marker.open("x"):
+            pass
+        try:
+            for path, value in reversed(tuple(zip(trips, self.DISABLED_TRIPS))):
+                self._write_trip(path, value)
+            self._require_cool(zone)
+        except (OSError, ValueError):
+            self.stop()
+            raise
+        self.active = True
+        return True
+
+    def restore(self):
+        self.active = False
+        if self.device_id != self.DEVICE or not self.marker.exists():
+            return False
+        trips = self._trips(self._zone())
+        errors = []
+        for path, original in zip(trips, self.STOCK):
+            try:
+                current = read_text(path)
+                if current == str(self.INVALID_TRIP):
+                    self._write_trip(path, original)
+                elif current != str(original):
+                    raise ValueError(f"Unexpected value for board thermal trip {path.name}")
+            except (OSError, ValueError) as exc:
+                errors.append(str(exc))
+        if errors:
+            raise OSError(", ".join(errors))
+        self.marker.unlink()
+        return False
+
+    def stop(self):
+        try:
+            self.restore()
+        except (OSError, ValueError) as exc:
+            # Retain the ownership marker so the periodic guard and the
+            # systemd stop hook also attempt to restore the original trips.
+            print(f"armada-powerd: failed to restore board thermal trips: {exc}", file=sys.stderr)
+
+    def guard(self):
+        if self.active:
+            try:
+                zone = self._zone()
+                self._require_cool(zone)
+                trips = self._trips(zone)
+                self._require_cpu_bindings(trips[0].parent)
+                if self._read_trips(trips) == self.DISABLED_TRIPS:
+                    return True
+            except (OSError, ValueError):
+                pass
+        self.stop()
+        return True
+
+
 class ArmadaPower:
+    quiet_thermal_boost = None
+    thermal_sleep_fd = None
+    preparing_sleep = False
+
     def __init__(self):
         self.env = shell_env()
+        if self.env.get("ARMADA_DEVICE_ID") == QuietThermalBoost.DEVICE:
+            self.quiet_thermal_boost = QuietThermalBoost(QuietThermalBoost.DEVICE)
+            self.quiet_thermal_boost.stop()
+            GLib.timeout_add_seconds(3, self.quiet_thermal_boost.guard)
         self.profile_config = {}
         self.profile_labels = {}
         self.underclock_config = {}
@@ -338,7 +535,7 @@ class ArmadaPower:
             if config["cpu_max_policy"]:
                 continue
             level = config.get("cpu_underclock", "none")
-            if level in ("", "none", "stock"):
+            if level in ("", "none", "stock", "custom"):
                 continue
             caps = self.underclock_config.get(device_class, {}).get(level)
             if caps:
@@ -407,6 +604,8 @@ class ArmadaPower:
                 "cpu_underclock": parser.get(section, "cpu_underclock").strip().lower(),
                 "gpu_max": require_ratio(parser, section, "gpu_max"),
                 "gpu_min": require_ratio(parser, section, "gpu_min"),
+                "gpu_max_mhz": optional_mhz(parser, section, "gpu_max_mhz"),
+                "gpu_min_mhz": optional_mhz(parser, section, "gpu_min_mhz"),
                 "fan_curve": fan_curve,
                 "cpu_max_policy": {},
             }
@@ -714,12 +913,15 @@ class ArmadaPower:
         line, remembered in ``cap_miss_warned`` for the rest of the daemon's
         lifetime so profile switches and reloads stay quiet.
 
-        SM8850 returns the lower of that tier and the ``cpu_max`` ratio; other
+        A custom cap selected in MHz takes priority over the legacy ratio.
+        For legacy profiles, SM8850 returns the lower of the tier and ratio; other
         underclocked SoCs let the table tier win outright, and SoCs without an
         underclock table use the ratio alone.
         """
         caps = settings["cpu_max_policy"]
         tier = self.policy_cap(caps, policy_id, cpus)
+        if settings.get("cpu_underclock") == "custom" and tier is not None:
+            return tier
         if tier is None:
             tier = freqs[-1]
             # An empty table means the profile is deliberately uncapped; a
@@ -767,6 +969,8 @@ class ArmadaPower:
             write_text(path / "scaling_governor", "ondemand")
 
     def apply_profile(self):
+        if self.quiet_thermal_boost is not None and self.profile != "extreme":
+            self.quiet_thermal_boost.stop()
         settings = self.profile_settings()
         for policy in self.cpu_policies:
             freqs = self.cpu_available_freqs(policy)
@@ -793,17 +997,25 @@ class ArmadaPower:
             caps[f"policy{policy_id}"] = self.choose_at_most(freqs, target)
         return caps
 
-    def resolved_gpu_auto_limits(self):
-        freqs = self.gpu_freqs()
+    def resolved_gpu_auto_limits(self, settings=None, freqs=None):
+        if freqs is None:
+            freqs = self.gpu_freqs()
         if not freqs:
             return (0, 0)
-        settings = self.profile_settings()
-        max_freq = self.choose_at_most(freqs, int(freqs[-1] * settings["gpu_max"]))
-        min_target = int(freqs[-1] * settings["gpu_min"])
-        min_freq = self.choose_at_least(freqs, min_target) if min_target else freqs[0]
+        settings = settings or self.profile_settings()
+        max_mhz = settings.get("gpu_max_mhz")
+        min_mhz = settings.get("gpu_min_mhz")
+        max_target = gpu_mhz_ceiling(max_mhz) if max_mhz else int(freqs[-1] * settings["gpu_max"])
+        max_freq = self.choose_at_most(freqs, max_target)
+        if min_mhz:
+            min_freq = self.choose_at_most(freqs, gpu_mhz_ceiling(min_mhz))
+        else:
+            min_freq = self.choose_at_least(freqs, int(freqs[-1] * settings["gpu_min"]))
         return (min(min_freq, max_freq), max_freq)
 
     def suspend(self):
+        if self.quiet_thermal_boost is not None:
+            self.quiet_thermal_boost.stop()
         if self.suspend_save:
             return
         self.suspended = True
@@ -869,14 +1081,11 @@ class ArmadaPower:
         freqs = self.gpu_freqs()
         if not freqs:
             return
-        settings = settings or self.profile_settings()
+        min_freq, max_freq = self.resolved_gpu_auto_limits(settings, freqs)
         write_text(self.gpu / "governor", "simple_ondemand")
-        max_freq = self.choose_at_most(freqs, int(freqs[-1] * settings["gpu_max"]))
-        min_target = int(freqs[-1] * settings["gpu_min"])
-        min_freq = self.choose_at_least(freqs, min_target) if min_target else freqs[0]
         write_text(self.gpu / "min_freq", freqs[0])
         write_text(self.gpu / "max_freq", max_freq)
-        write_text(self.gpu / "min_freq", min(min_freq, max_freq))
+        write_text(self.gpu / "min_freq", min_freq)
 
     def set_gpu_manual_clock(self, mhz):
         freqs = self.gpu_freqs()
@@ -1195,6 +1404,41 @@ class ArmadaPower:
         print(f"armada-powerd: download mode handle for {identifier} closed", file=sys.stderr)
         return False
 
+    def handle_thermal_boost(self, connection, sender, method, params, invocation):
+        boost = self.quiet_thermal_boost
+        extreme = self.profile == "extreme" and not (self.suspended or self.preparing_sleep)
+        if method == "GetExtremeThermalBoost":
+            if boost is not None:
+                boost.guard()
+            available = boost is not None and self.thermal_sleep_fd is not None and boost.available()
+            reply = (available, extreme, bool(boost and boost.active))
+            invocation.return_value(GLib.Variant("(bbb)", reply))
+            return
+
+        try:
+            uid = connection.call_sync(
+                "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+                "GetConnectionUnixUser", GLib.Variant("(s)", (sender,)),
+                GLib.VariantType.new("(u)"), Gio.DBusCallFlags.NONE, 2000, None,
+            ).unpack()[0]
+        except GLib.Error:
+            uid = None
+        if uid != 0:
+            invocation.return_dbus_error(f"{BUS_NAME}.Error.NotAuthorized", "Root privileges required")
+            return
+
+        try:
+            enable = params.unpack()[0]
+            if enable and (boost is None or not extreme):
+                raise ValueError("Board thermal boost requires the active Extreme profile")
+            if enable and self.thermal_sleep_fd is None:
+                raise ValueError("Could not delay sleep until board thermal trips are restored")
+            enabled = boost.set_enabled(enable) if boost is not None else False
+        except (OSError, ValueError) as exc:
+            invocation.return_dbus_error(f"{BUS_NAME}.Error.ThermalBoostFailed", str(exc))
+            return
+        invocation.return_value(GLib.Variant("(b)", (enabled,)))
+
     def handle_method_call(self, _conn, _sender, _path, iface, method, _params, invocation):
         if iface == IFACE_LOW_POWER:
             if method == "EnterDownloadMode":
@@ -1233,6 +1477,9 @@ class ArmadaPower:
             return
         if method == "GetStatus":
             invocation.return_value(GLib.Variant("(a{sv})", (self.status(),)))
+            return
+        if method in ("GetExtremeThermalBoost", "SetExtremeThermalBoost"):
+            self.handle_thermal_boost(_conn, _sender, method, _params, invocation)
             return
         invocation.return_dbus_error(f"{BUS_NAME}.Error.UnknownMethod", method)
 
@@ -1281,18 +1528,49 @@ class ArmadaPower:
             Gio.DBusSignalFlags.NONE,
             self.handle_prepare_for_sleep,
         )
+        self.acquire_thermal_sleep_delay(connection)
+
+    def acquire_thermal_sleep_delay(self, connection):
+        if self.quiet_thermal_boost is None or self.thermal_sleep_fd is not None:
+            return
+        try:
+            reply, fd_list = connection.call_with_unix_fd_list_sync(
+                LOGIN1_NAME, LOGIN1_PATH, LOGIN1_IFACE, "Inhibit",
+                GLib.Variant("(ssss)", (
+                    "sleep", "armada-powerd", "Restore board thermal trips", "delay",
+                )),
+                GLib.VariantType.new("(h)"), Gio.DBusCallFlags.NONE, 2000, None, None,
+            )
+            self.thermal_sleep_fd = fd_list.get(reply.unpack()[0])
+        except (GLib.Error, OSError) as exc:
+            print(f"armada-powerd: failed to acquire board thermal sleep delay: {exc}", file=sys.stderr)
+
+    def release_thermal_sleep_delay(self):
+        if self.thermal_sleep_fd is not None:
+            os.close(self.thermal_sleep_fd)
+            self.thermal_sleep_fd = None
 
     def handle_prepare_for_sleep(
         self, _connection, _sender, _path, _iface, _signal, params
     ):
-        if not params.unpack()[0]:
-            self.apply_profile()
-            if self.gpu_level == "manual" and self.manual_gpu_clock:
-                self.set_gpu_manual_clock(self.manual_gpu_clock)
+        self.preparing_sleep = params.unpack()[0]
+        if self.quiet_thermal_boost is not None:
+            self.quiet_thermal_boost.stop()
+        if self.preparing_sleep:
+            if self.quiet_thermal_boost is None or not self.quiet_thermal_boost.marker.exists():
+                self.release_thermal_sleep_delay()
+            return
+        self.acquire_thermal_sleep_delay(_connection)
+        self.apply_profile()
+        if self.gpu_level == "manual" and self.manual_gpu_clock:
+            self.set_gpu_manual_clock(self.manual_gpu_clock)
 
 
 def main():
     if "--fan-safe" in sys.argv:
+        if QUIET_BOOST_MARKER.exists():
+            device = shell_env().get("ARMADA_DEVICE_ID", "")
+            QuietThermalBoost(device).stop()
         fan_safe_once()
         return
 
@@ -1329,6 +1607,9 @@ def main():
     try:
         loop.run()
     finally:
+        if power.quiet_thermal_boost is not None:
+            power.quiet_thermal_boost.stop()
+        power.release_thermal_sleep_delay()
         power.fan_safe()
         power.stop_scx()
         Gio.bus_unown_name(owner_id)
