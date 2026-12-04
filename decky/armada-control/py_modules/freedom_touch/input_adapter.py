@@ -360,7 +360,7 @@ class InputSink:
             self.device.close()
 
 
-def create_source():
+def create_source(*, enable_rumble=False):
     """Create the dedicated uinput gamepad and return ``(ui, device_path)``.
 
     The path comes from ``ui.device.path`` and is never guessed.  Imports are
@@ -405,6 +405,13 @@ def create_source():
         ],
     }
 
+    options = {}
+    if enable_rumble:
+        from .game_rumble import MAX_EFFECTS
+
+        capabilities[ecodes.EV_FF] = [ecodes.FF_RUMBLE]
+        options["max_effects"] = MAX_EFFECTS
+
     ui = UInput(
         capabilities,
         name=SOURCE_NAME,
@@ -412,6 +419,7 @@ def create_source():
         vendor=SOURCE_VENDOR,
         product=SOURCE_PRODUCT,
         version=SOURCE_VERSION,
+        **options,
     )
     try:
         device = ui.device
