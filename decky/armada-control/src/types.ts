@@ -85,6 +85,12 @@ export interface AbsControl {
   resolution: number;
 }
 
+export interface ExtremeThermalBoostState {
+  available: boolean;
+  activeExtreme: boolean;
+  enabled: boolean;
+}
+
 export interface HomePowerState {
   enabled: boolean;
   supported: boolean;

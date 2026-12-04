@@ -1,6 +1,6 @@
 import { call } from "@decky/api";
 import type { ConfigPatch } from "./lib/configPatch";
-import type { CompatAppliedState, Config, CurvesState, DisplayOrientationSetting, DisplayOrientationState, FanCurve, FanSettings, HomePowerState, InstalledGame, PowerConfig, PowerProfile, RgbConfig, Tweaks } from "./types";
+import type { CompatAppliedState, Config, CurvesState, DisplayOrientationSetting, DisplayOrientationState, ExtremeThermalBoostState, FanCurve, FanSettings, HomePowerState, InstalledGame, PowerConfig, PowerProfile, RgbConfig, Tweaks } from "./types";
 
 type InitialConfig = Pick<Config, "tweaks" | "installedGames" | "fexProfiles" | "turnipDrivers" | "envPresets" | "perf" |
   "cpuDeviceClass" | "deviceId" | "rgbSupported" | "fanSupported" | "protonDefaults"> & { tweaksDefaults: Tweaks };
@@ -82,6 +82,8 @@ export const getFansState = () => call<[], CurvesState>("get_fans_state");
 export const saveFanCurves = (fanCurves: Record<string, FanCurve>, fanSettings: FanSettings) =>
   call<[Record<string, FanCurve>, FanSettings], CurvesState>("save_fan_curves", fanCurves, fanSettings);
 export const getCurrentTemp = () => call<[], number | null>("get_current_temp");
+export const getExtremeThermalBoost = () => call<[], ExtremeThermalBoostState>("get_extreme_thermal_boost");
+export const setExtremeThermalBoost = (enabled: boolean) => call<[boolean], boolean>("set_extreme_thermal_boost", enabled);
 export const getHomePower = () => call<[], HomePowerState>("get_home_power");
 export const setHomePower = (enabled: boolean) => call<[boolean], HomePowerState>("set_home_power", enabled);
 export const syncHomePower = () => call<[], HomePowerState>("sync_home_power");

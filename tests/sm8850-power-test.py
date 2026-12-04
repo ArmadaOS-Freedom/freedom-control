@@ -29,6 +29,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "system_files/usr/lib/armada"
@@ -509,6 +510,283 @@ class DaemonConfigTest(unittest.TestCase):
         self.assertEqual(profiles["extreme"]["fan_curve"],
                          profiles["performance"]["fan_curve"])
         self.assertEqual(profiles["extreme"]["cpu_max_policy"], {})
+
+
+class QuietThermalBoostTest(unittest.TestCase):
+    stock = tuple(range(43000, 51000, 1000))
+    disabled = (-274000,) * 8
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="armada-quiet-boost-")
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        self.thermal = root / "thermal"
+        self.thermal.mkdir()
+        self.marker = root / "boost-active"
+        self.quiet = self.zone(0, "quiet-thermal", 37000)
+        self.batteries = [
+            self.zone(1, "batt-thermal", 35000) / "temp",
+            self.zone(2, "batt2-thermal", 36000) / "temp",
+        ]
+        self.hot = self.trip(self.quiet, 0, "hot", 80000)
+        self.passive = [
+            self.trip(self.quiet, index, "passive", temp)
+            for index, temp in enumerate(self.stock, start=1)
+        ]
+        gpu = self.zone(3, "gpuss-0-thermal", 39000)
+        self.gpu_trip = self.trip(gpu, 0, "passive", 105000)
+        self.bind_cooling(0, "cpufreq-cpu0", 1)
+        self.bind_cooling(1, "cpufreq-cpu6", 8)
+        self.boost = self.make_boost()
+        write_text = Path.write_text
+
+        def thermal_sysfs_write(path, data, *args, **kwargs):
+            if path in self.passive and data.strip() == "disabled":
+                data = "-274000\n"
+            return write_text(path, data, *args, **kwargs)
+
+        patch = mock.patch.object(Path, "write_text", thermal_sysfs_write)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def zone(self, index, name, current):
+        path = self.thermal / f"thermal_zone{index}"
+        path.mkdir()
+        (path / "type").write_text(f"{name}\n", encoding="utf-8")
+        (path / "temp").write_text(f"{current}\n", encoding="utf-8")
+        return path
+
+    def trip(self, zone, index, kind, temperature):
+        path = zone / f"trip_point_{index}_temp"
+        (zone / f"trip_point_{index}_type").write_text(f"{kind}\n", encoding="utf-8")
+        path.write_text(f"{temperature}\n", encoding="utf-8")
+        return path
+
+    def bind_cooling(self, index, device, trip):
+        node = self.thermal / f"cooling_device{index}"
+        node.mkdir()
+        (node / "type").write_text(f"{device}\n", encoding="utf-8")
+        (self.quiet / f"cdev{index}").symlink_to(node, target_is_directory=True)
+        (self.quiet / f"cdev{index}_trip_point").write_text(f"{trip}\n", encoding="utf-8")
+
+    def test_quiet_with_gpu_binding_does_not_enable(self):
+        self.bind_cooling(2, "devfreq-3d00000.gpu", 8)
+        self.assertFalse(self.boost.available())
+        with self.assertRaises((OSError, ValueError)):
+            self.boost.set_enabled(True)
+        self.assert_restored(self.boost)
+        self.assertEqual(int(self.gpu_trip.read_text(encoding="utf-8")), 105000)
+    def make_boost(self, device="lenovo-tb323fu"):
+        return POWERD.QuietThermalBoost(device, self.thermal, self.marker)
+
+    def passive_readback(self):
+        return tuple(int(path.read_text(encoding="utf-8")) for path in self.passive)
+
+    def assert_restored(self, boost):
+        self.assertFalse(boost.active)
+        self.assertEqual(self.passive_readback(), self.stock)
+        self.assertFalse(self.marker.exists())
+
+    def daemon(self, profile):
+        power = POWERD.ArmadaPower.__new__(POWERD.ArmadaPower)
+        power.quiet_thermal_boost = self.boost
+        power.profile = profile
+        power.suspended = False
+        power.suspend_save = {}
+        power.cpu_policies = []
+        power.gpu = None
+        power.gpu_level = "auto"
+        power.profile_settings = lambda: {}
+        power.gpu_freqs = lambda: []
+        power.fan_tick = mock.Mock()
+        return power
+
+    def test_dbus_setter_requires_root_and_active_extreme(self):
+        power = self.daemon("balanced")
+        connection = mock.Mock()
+        caller_uid = connection.call_sync.return_value.unpack
+        glib = types.SimpleNamespace(
+            Error=RuntimeError,
+            Variant=lambda signature, values: (signature, values),
+            VariantType=types.SimpleNamespace(new=lambda signature: signature),
+        )
+        gio = types.SimpleNamespace(DBusCallFlags=types.SimpleNamespace(NONE=0))
+        enable = mock.Mock()
+        enable.unpack.return_value = (True,)
+
+        with (
+            mock.patch.object(POWERD, "GLib", glib, create=True),
+            mock.patch.object(POWERD, "Gio", gio, create=True),
+        ):
+            for profile, uid, suspended, error in (
+                ("balanced", 0, False, "ThermalBoostFailed"),
+                ("extreme", 0, True, "ThermalBoostFailed"),
+                ("extreme", 1000, False, "NotAuthorized"),
+            ):
+                with self.subTest(profile=profile, uid=uid, suspended=suspended):
+                    power.profile = profile
+                    power.suspended = suspended
+                    reply = mock.Mock()
+                    caller_uid.return_value = (uid,)
+                    power.handle_thermal_boost(
+                        connection, ":1.2", "SetExtremeThermalBoost", enable, reply,
+                    )
+                    self.assertTrue(reply.return_dbus_error.call_args.args[0].endswith(error))
+                    reply.return_value.assert_not_called()
+                    self.assert_restored(self.boost)
+
+            caller_uid.return_value = (0,)
+            reply = mock.Mock()
+            power.handle_thermal_boost(
+                connection, ":1.2", "SetExtremeThermalBoost", enable, reply,
+            )
+            reply.return_value.assert_called_once_with(("(b)", (True,)))
+            self.assertEqual(self.passive_readback(), self.disabled)
+
+    def test_switching_away_and_suspending_restore_stock(self):
+        power = self.daemon("extreme")
+        self.assertTrue(self.boost.set_enabled(True))
+        power.profile = "performance"
+        power.apply_profile()
+        self.assert_restored(self.boost)
+
+        power.profile = "extreme"
+        power.apply_profile()
+        self.assert_restored(self.boost)
+        self.assertTrue(self.boost.set_enabled(True))
+        power.suspend()
+        self.assertTrue(power.suspended)
+        self.assert_restored(self.boost)
+
+    def test_login1_sleep_signal_restores_stock_and_leaves_boost_off(self):
+        power = self.daemon("extreme")
+        self.assertTrue(self.boost.set_enabled(True))
+        params = mock.Mock()
+        params.unpack.return_value = (True,)
+        power.handle_prepare_for_sleep(None, None, None, None, None, params)
+        self.assertTrue(power.preparing_sleep)
+        self.assert_restored(self.boost)
+
+        params.unpack.return_value = (False,)
+        power.handle_prepare_for_sleep(None, None, None, None, None, params)
+        self.assertFalse(power.preparing_sleep)
+        self.assert_restored(self.boost)
+
+    def test_stock_layout_and_explicit_disable(self):
+        self.assertTrue(self.boost.available())
+        self.assert_restored(self.boost)
+        untouched = {
+            path: path.read_bytes() for path in [self.hot, self.gpu_trip, *self.batteries]
+        }
+        self.assertTrue(self.boost.set_enabled(True))
+        self.assertTrue(self.boost.active)
+        self.assertTrue(self.marker.exists())
+        self.assertEqual(self.passive_readback(), self.disabled)
+        self.assertEqual({path: path.read_bytes() for path in untouched}, untouched)
+        self.assertFalse(self.boost.set_enabled(False))
+        self.assert_restored(self.boost)
+        self.assertEqual({path: path.read_bytes() for path in untouched}, untouched)
+
+    def test_unsupported_board_or_changed_layout_never_writes(self):
+        unsupported = self.make_boost(device="lenovo-tb322fc")
+        self.assertFalse(unsupported.available())
+        with self.assertRaises((OSError, ValueError)):
+            unsupported.set_enabled(True)
+        self.assert_restored(unsupported)
+
+        self.passive[2].write_text("45100\n", encoding="utf-8")
+        custom_trip_values = self.passive_readback()
+        self.assertFalse(self.boost.available())
+        with self.assertRaises((OSError, ValueError)):
+            self.boost.set_enabled(True)
+        self.assertEqual(self.passive_readback(), custom_trip_values)
+        self.assertFalse(self.marker.exists())
+
+    def test_battery_temperature_does_not_control_board_boost(self):
+        self.batteries[0].write_text("46000", encoding="utf-8")
+        self.batteries[1].unlink()
+        self.assertTrue(self.boost.set_enabled(True))
+        self.batteries[0].write_text("50000", encoding="utf-8")
+        self.boost.guard()
+        self.assertTrue(self.boost.active)
+        self.assertEqual(self.passive_readback(), self.disabled)
+        self.boost.set_enabled(False)
+        self.assert_restored(self.boost)
+
+    def test_kernel_without_trip_disable_support_leaves_trips_stock(self):
+        real_write = Path.write_text
+
+        def old_kernel(path, data, *args, **kwargs):
+            if path in self.passive and data.strip() == "disabled":
+                raise OSError("Invalid argument")
+            return real_write(path, data, *args, **kwargs)
+
+        with mock.patch.object(Path, "write_text", old_kernel):
+            with self.assertRaises(OSError):
+                self.boost.set_enabled(True)
+        self.assert_restored(self.boost)
+
+    def test_enable_refuses_unsafe_or_missing_board_temperature(self):
+        for sensor, initial, unsafe in (
+            (self.quiet / "temp", 37000, None),
+            (self.quiet / "temp", 37000, "58000"),
+        ):
+            with self.subTest(sensor=sensor, unsafe=unsafe):
+                if unsafe is None:
+                    sensor.unlink()
+                else:
+                    sensor.write_text(unsafe, encoding="utf-8")
+                with self.assertRaises((OSError, ValueError)):
+                    self.boost.set_enabled(True)
+                self.assert_restored(self.boost)
+                sensor.write_text(str(initial), encoding="utf-8")
+
+    def test_guard_restores_on_board_heat_or_sensor_loss(self):
+        for sensor, initial, unsafe in (
+            (self.quiet / "temp", 37000, None),
+            (self.quiet / "temp", 37000, "58000"),
+        ):
+            with self.subTest(sensor=sensor, unsafe=unsafe):
+                self.assertTrue(self.boost.set_enabled(True))
+                if unsafe is None:
+                    sensor.unlink()
+                else:
+                    sensor.write_text(unsafe, encoding="utf-8")
+                self.assertTrue(self.boost.guard())
+                self.assert_restored(self.boost)
+                sensor.write_text(str(initial), encoding="utf-8")
+                self.assertTrue(self.boost.guard())
+                self.assert_restored(self.boost)
+
+    def test_restore_recovers_owned_changes_after_daemon_restart(self):
+        self.assertTrue(self.boost.set_enabled(True))
+        self.assertTrue(self.marker.exists())
+        restarted = self.make_boost()
+        restarted.restore()
+        self.assert_restored(restarted)
+
+    def test_partial_write_or_failed_readback_rolls_back(self):
+        real_write = Path.write_text
+        first_skipped = self.passive[4]
+        for throw in (False, True):
+            with self.subTest(write_raises=throw):
+                observed_before_failure = []
+
+                def fail_write(path, data, *args, **kwargs):
+                    if path == first_skipped and data.strip() == "disabled":
+                        observed_before_failure.extend(self.passive_readback())
+                        if throw:
+                            raise OSError("test trip write interrupted")
+                        # The file never changes despite the nominal write success.
+                        return len(data)
+                    return real_write(path, data, *args, **kwargs)
+
+                with mock.patch.object(Path, "write_text", fail_write):
+                    with self.assertRaises((OSError, ValueError)):
+                        self.boost.set_enabled(True)
+                self.assertTrue(observed_before_failure)
+                self.assertNotEqual(tuple(observed_before_failure), self.stock)
+                self.assert_restored(self.boost)
 
 
 class PluginConfigTest(unittest.TestCase):

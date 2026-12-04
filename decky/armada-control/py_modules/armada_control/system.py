@@ -1,3 +1,4 @@
+import json
 import os
 import shlex
 import subprocess
@@ -23,14 +24,9 @@ DESKTOP_MODE_LABELS = {
     "mobile": "Plasma Mobile",
     "desktop": "Plasma Desktop"
 }
+POWER_DBUS_ADDRESS = ("org.armada.Power", "/org/armada/Power", "org.armada.Power1")
 FAN_MODE_COMMAND = [
-    "/usr/bin/busctl",
-    "--system",
-    "get-property",
-    "org.armada.Power",
-    "/org/armada/Power",
-    "org.armada.Power1",
-    "FanMode",
+    "/usr/bin/busctl", "--system", "get-property", *POWER_DBUS_ADDRESS, "FanMode",
 ]
 
 
@@ -93,6 +89,42 @@ def fan_supported():
     except ValueError:
         return False
     return value == ["s", "managed"]
+
+
+def _extreme_thermal_boost_call(method, reply_type, *arguments):
+    result = run_cmd([
+        "/usr/bin/busctl", "--system", "--json=short", "--timeout=2s", "call",
+        *POWER_DBUS_ADDRESS, method, *arguments,
+    ], timeout=3)
+    if result is None or result.returncode != 0:
+        raise RuntimeError(f"Power service could not complete {method}")
+    try:
+        reply = json.loads(result.stdout or "")
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid power service response to {method}") from exc
+    flags = reply.get("data") if isinstance(reply, dict) else None
+    if (not isinstance(flags, list) or reply.get("type") != reply_type
+            or len(flags) != len(reply_type) or any(type(flag) is not bool for flag in flags)):
+        raise RuntimeError(f"Invalid power service response to {method}")
+    return flags
+
+
+def get_extreme_thermal_boost():
+    try:
+        available, active, enabled = _extreme_thermal_boost_call("GetExtremeThermalBoost", "bbb")
+    except RuntimeError:
+        # Older powerd versions do not expose this feature.
+        available = active = enabled = False
+    return {"available": available, "activeExtreme": active, "enabled": enabled}
+
+
+def set_extreme_thermal_boost(enabled):
+    if type(enabled) is not bool:
+        raise ValueError("enabled must be a boolean")
+    (effective,) = _extreme_thermal_boost_call(
+        "SetExtremeThermalBoost", "b", "b", "true" if enabled else "false",
+    )
+    return effective
 
 
 def ssh_enabled():

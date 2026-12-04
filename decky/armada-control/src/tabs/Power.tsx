@@ -2,6 +2,7 @@ import { PanelSection } from "@decky/ui";
 import { useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import { ButtonRow, SelectEdit, SliderEdit } from "../components/widgets";
+import { ExtremeThermalBoostSetting } from "../components/ExtremeThermalBoostSetting";
 import { t, translateLabel } from "../i18n";
 import { clone, titleCase, update } from "../lib/util";
 import type { Config, PanelConfig, PowerProfile } from "../types";
@@ -75,6 +76,7 @@ export function Power({ config, setConfig }: { config: PanelConfig & Pick<Config
         ) : null}
         <SliderEdit label={t("power.gpuMin")} value={Math.round(Number(p.gpu_min || 0) * 100)} min={0} max={100} step={1} onChange={(v) => setGpuValue("gpu_min", (v / 100).toFixed(2))} />
         <SliderEdit label={t("power.gpuMax")} value={Math.round(Number(p.gpu_max || 0) * 100)} min={35} max={100} step={1} onChange={(v) => setGpuValue("gpu_max", (v / 100).toFixed(2))} />
+        {profile === "extreme" && config.deviceId === "lenovo-tb323fu" && <ExtremeThermalBoostSetting />}
         <ButtonRow layout="below" onClick={resetProfile}>{t("common.resetToDefault")}</ButtonRow>
       </PanelSection>
     </>
