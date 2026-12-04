@@ -18,10 +18,54 @@ EXTERNAL_MODULE_STUBS = {
 # Remove the stand-ins again once the import finishes: the helpers keep their
 # own module references, and sys.modules stays clean for the rest of the run.
 with mock.patch.dict(sys.modules, EXTERNAL_MODULE_STUBS):
-    from armada_control import config, privileged
+    from armada_control import config, privileged, system
 
 CONTROLLER_FIELDS = ("controllerType", "controllerTypes")
 SENTINEL_TYPE = "sentinel-controller-type"
+
+
+class CpuCorePresetTests(unittest.TestCase):
+    def cpu_presets(self, env):
+        with (
+            mock.patch.object(system, "device_env", return_value=env),
+            mock.patch.object(system, "read_text", return_value=""),
+            mock.patch.object(system, "kernel_default_scheduler", return_value="eevdf"),
+        ):
+            return system.perf_info()["corePresets"]
+
+    def test_y700_middle_cores_use_existing_preset_key(self):
+        for board, soc in (("lenovo-tb322fc", "SM8750"), ("lenovo-tb323fu", "SM8850")):
+            with self.subTest(board=board):
+                self.assertEqual(
+                    self.cpu_presets({
+                        "ARMADA_DEVICE_ID": board,
+                        "ARMADA_SOC_CLASS": soc,
+                        "ARMADA_LITTLE_CORES": "",
+                        "ARMADA_BIG_CORES": "0-7",
+                        "ARMADA_MIDDLE_CORES": "0-5",
+                        "ARMADA_PRIME_CORES": "6-7",
+                    }),
+                    [
+                        {"data": "all", "label": "All Cores"},
+                        {"data": "big", "label": "Middle Cores (0-5)"},
+                        {"data": "prime", "label": "Prime Cores (6-7)"},
+                    ],
+                )
+
+    def test_generic_big_cores_remain_inclusive(self):
+        self.assertEqual(
+            self.cpu_presets({
+                "ARMADA_DEVICE_ID": "ayn-odin-3",
+                "ARMADA_SOC_CLASS": "SM8750",
+                "ARMADA_BIG_CORES": "0-7",
+                "ARMADA_PRIME_CORES": "6-7",
+            }),
+            [
+                {"data": "all", "label": "All Cores"},
+                {"data": "big", "label": "Big Cores (0-7)"},
+                {"data": "prime", "label": "Prime Cores (6-7)"},
+            ],
+        )
 
 
 class ConfigTestCase(unittest.TestCase):
@@ -48,6 +92,7 @@ class ConfigTestCase(unittest.TestCase):
                 "underclocks": {},
             },
             "factory_power_defaults": {"fan": {}},
+            "freq_limits": {"gpuMhz": [257, 650], "cpuPolicies": []},
             "load_tweaks": {},
             "installed_games": [{"appid": "1"}],
             "fex_profile_labels": {},
@@ -150,6 +195,8 @@ class UnrelatedConfigTests(ConfigTestCase):
         self.assertEqual(result["deviceId"], "test-device")
         self.assertEqual(result["cpuDeviceClass"], "test-soc")
         self.assertEqual(result["power"]["general"]["default_profile"], "balanced")
+        self.assertEqual(result["freqLimits"]["gpuMhz"], [257, 650])
+        self.mocks["freq_limits"].assert_called_once_with(self.stubs["device_env"])
         self.assertEqual(result["chargingFanPwm"], 77)
         self.assertTrue(result["usbNetworkEnabled"])
         self.assertTrue(result["usbNetworkSupported"])

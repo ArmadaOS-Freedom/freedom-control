@@ -6,6 +6,9 @@ export interface PowerProfile {
   gpu_max: string;
   gpu_min: string;
   fan_curve: string;
+  gpu_min_mhz?: number | null;
+  gpu_max_mhz?: number | null;
+  [key: `cpu_max_policy${number}`]: number | null;
 }
 
 export interface FanCurve {
@@ -148,7 +151,24 @@ export interface PerfInfo {
   cpuCount: number;
 }
 
+export interface CpuPolicy {
+  id: number;
+  cpus: string;
+  khz: number[];
+  mhz: number[];
+}
+
+export interface FreqLimits {
+  cpuPolicies: CpuPolicy[];
+  cpuTopology?: { big: string; prime: string; little: string; middle?: string };
+  gpuHz: number[];
+  gpuMhz: number[];
+  gpuStockHz: number;
+  gpuStockMaxMhz: number;
+}
+
 export interface Config {
+  freqLimits?: FreqLimits;
   power: PowerConfig;
   powerDefaults: PowerConfig;
   tweaks: Tweaks;

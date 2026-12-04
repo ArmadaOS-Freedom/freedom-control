@@ -1,11 +1,12 @@
 import configparser
 import copy
 import math
+import re
 import shutil
 import time
 from .power_config import FACTORY_POWER_CONFIG, POWER_CONFIG, POWER_CONFIG_LOCK, render_config
 from .privileged import call
-from .system import device_env
+from .system import at_most, device_env, freq_limits
 PROFILES = ("eco", "balanced", "performance", "extreme")
 
 
@@ -93,6 +94,22 @@ def ensure_extreme_profile(parser):
         parser.set(section, "label", "Extreme")
 
 
+GPU_MHZ_KEYS = ("gpu_max_mhz", "gpu_min_mhz")
+CPU_POLICY_CAP_KEY = re.compile(r"cpu_max_policy[0-9]+")
+
+
+def is_frequency_key(key):
+    return key in GPU_MHZ_KEYS or CPU_POLICY_CAP_KEY.fullmatch(key) is not None
+
+
+def optional_frequency(value):
+    try:
+        number = int(value)
+    except ValueError:
+        return None
+    return number if number > 0 else None
+
+
 def parsed_power(parser):
     for section in ("general", "fan"):
         if not parser.has_section(section):
@@ -118,6 +135,14 @@ def parsed_power(parser):
             "gpu_min": parser.get(section, "gpu_min"),
             "fan_curve": parser.get(section, "fan_curve"),
         }
+        profile = data["profiles"][name]
+        for key in GPU_MHZ_KEYS:
+            profile[key] = optional_frequency(parser.get(section, key, fallback=""))
+        for key, value in parser.items(section):
+            if CPU_POLICY_CAP_KEY.fullmatch(key):
+                cap = optional_frequency(value)
+                if cap is not None:
+                    profile[key] = cap
     for section in parser.sections():
         if section.startswith("fan_curve."):
             name = section.split(".", 1)[1]
@@ -171,12 +196,23 @@ def render_power(data, factory, paths=None, extreme_values=None):
         set_or_clear(parser, "general", "default_profile", data["general"]["default_profile"],
                      data["general"]["default_profile"] != factory["general"]["default_profile"])
     for name in PROFILES:
-        keys = EDITABLE_KEYS if paths is None else tuple(
-            key for key in EDITABLE_KEYS if ("profiles", name, key) in paths
+        profile = data["profiles"][name]
+        editable = (
+            tuple(profile) if paths is None else
+            tuple(path[2] for path in paths if path[:2] == ("profiles", name))
         )
+        section = f"profile.{name}"
+        for key in editable:
+            if is_frequency_key(key):
+                value = profile[key]
+                if value is not None and (type(value) is not int or value <= 0):
+                    raise ValueError("power frequency must be a positive integer")
+                set_or_clear(parser, section, key, str(value), value is not None)
+
+        keys = EDITABLE_KEYS if paths is None else tuple(key for key in editable if key in EDITABLE_KEYS)
         if not keys:
             continue
-        overrides = profile_overrides(data["profiles"][name])
+        overrides = profile_overrides(profile)
         defaults = factory["profiles"][name]
         changed = {
             key for key in keys
@@ -185,7 +221,7 @@ def render_power(data, factory, paths=None, extreme_values=None):
         }
         for key in keys:
             keep = name == "extreme" or (bool(changed) if paths is None else key in changed)
-            set_or_clear(parser, f"profile.{name}", key, overrides[key], keep)
+            set_or_clear(parser, section, key, overrides[key], keep)
 
     for section in ("general", *(f"profile.{name}" for name in PROFILES)):
         if parser.has_section(section) and not parser.options(section):
@@ -224,26 +260,30 @@ def _power_change(change):
     if path == ["general", "default_profile"]:
         if value in PROFILES:
             return tuple(path), value
-    elif (len(path) == 3 and path[0] == "profiles"
-          and path[1] in PROFILES and path[2] in EDITABLE_KEYS and isinstance(value, str) and value):
-        if path[2] in NUMERIC_KEYS:
-            number = float(value)
-            if not math.isfinite(number) or not 0 <= number <= 1:
-                raise ValueError("power ratio out of range")
-        return tuple(path), value
+    elif len(path) == 3 and path[0] == "profiles" and path[1] in PROFILES:
+        key = path[2]
+        if is_frequency_key(key):
+            if value is None or (type(value) is int and value > 0):
+                return tuple(path), value
+        elif key in EDITABLE_KEYS and isinstance(value, str) and value:
+            if key in NUMERIC_KEYS:
+                number = float(value)
+                if not math.isfinite(number) or not 0 <= number <= 1:
+                    raise ValueError("power ratio out of range")
+            return tuple(path), value
     raise ValueError("invalid power field")
 
 
 def preserved_extreme(parser, updates):
     section = "profile.extreme"
-    performance_keys = [key for key in EDITABLE_KEYS if ("profiles", "performance", key) in updates]
+    edits_performance = any(path[:2] == ("profiles", "performance") for path in updates)
     edits_extreme = any(path[:2] == ("profiles", "extreme") for path in updates)
-    if not parser.has_section(section) and (performance_keys or edits_extreme):
+    if not parser.has_section(section) and (edits_performance or edits_extreme):
         # Materialize the legacy synthetic profile before changing its source,
         # including optional per-policy caps inherited by old configurations.
         ensure_extreme_profile(parser)
         return dict(parser.items(section))
-    if not performance_keys:
+    if not edits_performance:
         return {}
     return {
         key: parser.get("profile.performance", key) for key in EDITABLE_KEYS
@@ -252,14 +292,33 @@ def preserved_extreme(parser, updates):
 
 
 def gpu_limits(data):
-    return {profile: (values["gpu_min"], values["gpu_max"])
-            for profile, values in data["profiles"].items()}
+    return {
+        profile: (values["gpu_min"], values["gpu_max"], values["gpu_min_mhz"], values["gpu_max_mhz"])
+        for profile, values in data["profiles"].items()
+    }
 
 
-def validate_gpu_ranges(ranges, profiles):
+def validate_gpu_ranges(ranges, profiles, limits):
+    freqs = limits["gpuHz"]
+    top = freqs[-1] if freqs else 0
     for profile in profiles:
-        minimum, maximum = ranges[profile]
-        if float(minimum) > float(maximum):
+        min_ratio, max_ratio, min_mhz, max_mhz = ranges[profile]
+        if min_mhz is None and max_mhz is None:
+            minimum, maximum = float(min_ratio), float(max_ratio)
+        elif min_mhz is not None and max_mhz is not None:
+            minimum, maximum = min_mhz, max_mhz
+        elif freqs:
+            minimum = (
+                at_most(freqs, min_mhz * 1_000_000 + 999_999) if min_mhz is not None else
+                next((freq for freq in freqs if freq >= int(top * float(min_ratio))), freqs[-1])
+            )
+            maximum = at_most(freqs, (
+                max_mhz * 1_000_000 + 999_999 if max_mhz is not None else
+                int(top * float(max_ratio))
+            ))
+        else:
+            continue
+        if minimum > maximum:
             raise ValueError("GPU minimum exceeds maximum")
 
 
@@ -272,17 +331,26 @@ def patch_power_config(changes):
         if not updates:
             return data
         original_limits = gpu_limits(data)
-        edited_gpu = {path[1] for path in updates if path[-1] in ("gpu_min", "gpu_max")}
+        edited_gpu = {path[1] for path in updates if path[-1] in ("gpu_min", "gpu_max", *GPU_MHZ_KEYS)}
+        factory = factory_power_defaults()
         for path, value in updates.items():
             if path[0] == "general":
                 data["general"][path[1]] = value
             else:
                 data["profiles"][path[1]][path[2]] = value
-        validate_gpu_ranges(gpu_limits(data), edited_gpu)
-        rendered = render_power(data, factory_power_defaults(), updates, preserved_extreme(parser, updates))
+        requested_limits = gpu_limits(data)
+        rendered = render_power(data, factory, updates, preserved_extreme(parser, updates))
         rendered_limits = gpu_limits(parsed_power(read_power_parser(override=rendered)))
         changed_gpu = {name for name in PROFILES if original_limits[name] != rendered_limits[name]}
-        validate_gpu_ranges(rendered_limits, edited_gpu | changed_gpu)
+        if edited_gpu or changed_gpu:
+            limits = freq_limits()
+            # When clearing an override, the effective factory value comes from
+            # the rendered config. Other edits also check the unrounded input.
+            clears_gpu = {
+                path[1] for path, value in updates.items() if path[-1] in GPU_MHZ_KEYS and value is None
+            }
+            validate_gpu_ranges(requested_limits, edited_gpu - clears_gpu, limits)
+            validate_gpu_ranges(rendered_limits, edited_gpu | changed_gpu, limits)
         call("write_config", name="power", text=rendered)
         return parse_power()
 

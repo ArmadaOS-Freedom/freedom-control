@@ -246,6 +246,25 @@ def require_ratio(parser, section, key):
     return clamp(parser.getfloat(section, key), 0.0, 1.0)
 
 
+def optional_mhz(parser, section, key):
+    value = parser.get(section, key, fallback="").strip()
+    if not value:
+        return None
+    try:
+        mhz = int(value)
+    except ValueError:
+        mhz = 0
+    if mhz <= 0:
+        print(f"armada-powerd: ignoring invalid {key}={value} in [{section}]", file=sys.stderr)
+        return None
+    return mhz
+
+
+def gpu_mhz_ceiling(mhz):
+    # An OPP displayed as 441 MHz can be 441.6 MHz in sysfs.
+    return (mhz + 1) * 1_000_000 - 1
+
+
 def fan_enable_mode(hwmon):
     # pwm-fan mode 3 also cuts the fan supply at duty 0 and in suspend; other
     # hwmon drivers treat 2 and up as automatic control, so keep manual 1.
@@ -441,6 +460,7 @@ class QuietThermalBoost:
 
 class ArmadaPower:
     quiet_thermal_boost = None
+    thermal_sleep_fd = None
     preparing_sleep = False
 
     def __init__(self):
@@ -515,7 +535,7 @@ class ArmadaPower:
             if config["cpu_max_policy"]:
                 continue
             level = config.get("cpu_underclock", "none")
-            if level in ("", "none", "stock"):
+            if level in ("", "none", "stock", "custom"):
                 continue
             caps = self.underclock_config.get(device_class, {}).get(level)
             if caps:
@@ -584,6 +604,8 @@ class ArmadaPower:
                 "cpu_underclock": parser.get(section, "cpu_underclock").strip().lower(),
                 "gpu_max": require_ratio(parser, section, "gpu_max"),
                 "gpu_min": require_ratio(parser, section, "gpu_min"),
+                "gpu_max_mhz": optional_mhz(parser, section, "gpu_max_mhz"),
+                "gpu_min_mhz": optional_mhz(parser, section, "gpu_min_mhz"),
                 "fan_curve": fan_curve,
                 "cpu_max_policy": {},
             }
@@ -891,12 +913,15 @@ class ArmadaPower:
         line, remembered in ``cap_miss_warned`` for the rest of the daemon's
         lifetime so profile switches and reloads stay quiet.
 
-        SM8850 returns the lower of that tier and the ``cpu_max`` ratio; other
+        A custom cap selected in MHz takes priority over the legacy ratio.
+        For legacy profiles, SM8850 returns the lower of the tier and ratio; other
         underclocked SoCs let the table tier win outright, and SoCs without an
         underclock table use the ratio alone.
         """
         caps = settings["cpu_max_policy"]
         tier = self.policy_cap(caps, policy_id, cpus)
+        if settings.get("cpu_underclock") == "custom" and tier is not None:
+            return tier
         if tier is None:
             tier = freqs[-1]
             # An empty table means the profile is deliberately uncapped; a
@@ -972,14 +997,20 @@ class ArmadaPower:
             caps[f"policy{policy_id}"] = self.choose_at_most(freqs, target)
         return caps
 
-    def resolved_gpu_auto_limits(self):
-        freqs = self.gpu_freqs()
+    def resolved_gpu_auto_limits(self, settings=None, freqs=None):
+        if freqs is None:
+            freqs = self.gpu_freqs()
         if not freqs:
             return (0, 0)
-        settings = self.profile_settings()
-        max_freq = self.choose_at_most(freqs, int(freqs[-1] * settings["gpu_max"]))
-        min_target = int(freqs[-1] * settings["gpu_min"])
-        min_freq = self.choose_at_least(freqs, min_target) if min_target else freqs[0]
+        settings = settings or self.profile_settings()
+        max_mhz = settings.get("gpu_max_mhz")
+        min_mhz = settings.get("gpu_min_mhz")
+        max_target = gpu_mhz_ceiling(max_mhz) if max_mhz else int(freqs[-1] * settings["gpu_max"])
+        max_freq = self.choose_at_most(freqs, max_target)
+        if min_mhz:
+            min_freq = self.choose_at_most(freqs, gpu_mhz_ceiling(min_mhz))
+        else:
+            min_freq = self.choose_at_least(freqs, int(freqs[-1] * settings["gpu_min"]))
         return (min(min_freq, max_freq), max_freq)
 
     def suspend(self):
@@ -1050,14 +1081,11 @@ class ArmadaPower:
         freqs = self.gpu_freqs()
         if not freqs:
             return
-        settings = settings or self.profile_settings()
+        min_freq, max_freq = self.resolved_gpu_auto_limits(settings, freqs)
         write_text(self.gpu / "governor", "simple_ondemand")
-        max_freq = self.choose_at_most(freqs, int(freqs[-1] * settings["gpu_max"]))
-        min_target = int(freqs[-1] * settings["gpu_min"])
-        min_freq = self.choose_at_least(freqs, min_target) if min_target else freqs[0]
         write_text(self.gpu / "min_freq", freqs[0])
         write_text(self.gpu / "max_freq", max_freq)
-        write_text(self.gpu / "min_freq", min(min_freq, max_freq))
+        write_text(self.gpu / "min_freq", min_freq)
 
     def set_gpu_manual_clock(self, mhz):
         freqs = self.gpu_freqs()
@@ -1382,7 +1410,8 @@ class ArmadaPower:
         if method == "GetExtremeThermalBoost":
             if boost is not None:
                 boost.guard()
-            reply = (bool(boost and boost.available()), extreme, bool(boost and boost.active))
+            available = boost is not None and self.thermal_sleep_fd is not None and boost.available()
+            reply = (available, extreme, bool(boost and boost.active))
             invocation.return_value(GLib.Variant("(bbb)", reply))
             return
 
@@ -1402,6 +1431,8 @@ class ArmadaPower:
             enable = params.unpack()[0]
             if enable and (boost is None or not extreme):
                 raise ValueError("Board thermal boost requires the active Extreme profile")
+            if enable and self.thermal_sleep_fd is None:
+                raise ValueError("Could not delay sleep until board thermal trips are restored")
             enabled = boost.set_enabled(enable) if boost is not None else False
         except (OSError, ValueError) as exc:
             invocation.return_dbus_error(f"{BUS_NAME}.Error.ThermalBoostFailed", str(exc))
@@ -1497,15 +1528,39 @@ class ArmadaPower:
             Gio.DBusSignalFlags.NONE,
             self.handle_prepare_for_sleep,
         )
+        self.acquire_thermal_sleep_delay(connection)
+
+    def acquire_thermal_sleep_delay(self, connection):
+        if self.quiet_thermal_boost is None or self.thermal_sleep_fd is not None:
+            return
+        try:
+            reply, fd_list = connection.call_with_unix_fd_list_sync(
+                LOGIN1_NAME, LOGIN1_PATH, LOGIN1_IFACE, "Inhibit",
+                GLib.Variant("(ssss)", (
+                    "sleep", "armada-powerd", "Restore board thermal trips", "delay",
+                )),
+                GLib.VariantType.new("(h)"), Gio.DBusCallFlags.NONE, 2000, None, None,
+            )
+            self.thermal_sleep_fd = fd_list.get(reply.unpack()[0])
+        except (GLib.Error, OSError) as exc:
+            print(f"armada-powerd: failed to acquire board thermal sleep delay: {exc}", file=sys.stderr)
+
+    def release_thermal_sleep_delay(self):
+        if self.thermal_sleep_fd is not None:
+            os.close(self.thermal_sleep_fd)
+            self.thermal_sleep_fd = None
 
     def handle_prepare_for_sleep(
         self, _connection, _sender, _path, _iface, _signal, params
     ):
         self.preparing_sleep = params.unpack()[0]
+        if self.quiet_thermal_boost is not None:
+            self.quiet_thermal_boost.stop()
         if self.preparing_sleep:
-            if self.quiet_thermal_boost is not None:
-                self.quiet_thermal_boost.stop()
+            if self.quiet_thermal_boost is None or not self.quiet_thermal_boost.marker.exists():
+                self.release_thermal_sleep_delay()
             return
+        self.acquire_thermal_sleep_delay(_connection)
         self.apply_profile()
         if self.gpu_level == "manual" and self.manual_gpu_clock:
             self.set_gpu_manual_clock(self.manual_gpu_clock)
@@ -1554,6 +1609,7 @@ def main():
     finally:
         if power.quiet_thermal_boost is not None:
             power.quiet_thermal_boost.stop()
+        power.release_thermal_sleep_delay()
         power.fan_safe()
         power.stop_scx()
         Gio.bus_unown_name(owner_id)

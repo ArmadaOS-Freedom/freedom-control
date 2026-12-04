@@ -96,7 +96,7 @@ export function translateLabelForLocale(locale: Locale, label: string): string {
   if (locale === "en") return label;
   const exactKey = translationKeyByEnglishLabel[label];
   if (exactKey) return localeStrings[locale][exactKey];
-  for (const prefixKey of ["options.bigCores", "options.primeCores", "options.littleCores"] as const) {
+  for (const prefixKey of ["options.bigCores", "options.middleCores", "options.primeCores", "options.littleCores"] as const) {
     const englishPrefix = en[prefixKey];
     if (label.startsWith(`${englishPrefix} (`)) {
       return label.replace(englishPrefix, localeStrings[locale][prefixKey]);

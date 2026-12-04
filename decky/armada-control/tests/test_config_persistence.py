@@ -58,10 +58,59 @@ class PowerPersistenceTests(unittest.TestCase):
             self.change("nan"),
             {"path": ["profiles", "eco", "label"], "value": "overwrite"},
             {"path": ["profiles", "balanced", "gpu_min"], "value": "0.92"},
+            {"path": ["profiles", "balanced", "gpu_min_mhz"], "value": True},
+            {"path": ["profiles", "balanced", "cpu_max_policy6"], "value": 0},
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 power.patch_power_config([self.change(), bad])
             self.assertEqual(self.override.read_bytes(), initial)
+
+    def test_absolute_edits_and_clear_preserve_legacy_and_dormant_values(self):
+        with self.override.open("a", encoding="utf-8") as target:
+            target.write("[profile.balanced]\ncpu_max_policy8=1804800\nhand_written=keep\n")
+        changes = [
+            {"path": ["profiles", "balanced", "gpu_max_mhz"], "value": 550},
+            {"path": ["profiles", "balanced", "cpu_max_policy6"], "value": 2438400},
+        ]
+
+        balanced = power.patch_power_config(changes)["profiles"]["balanced"]
+
+        self.assertEqual(balanced["gpu_max_mhz"], 550)
+        self.assertEqual(balanced["gpu_max"], "0.60")
+        self.assertEqual(balanced["cpu_max_policy6"], 2438400)
+        self.assertEqual(balanced["cpu_max_policy8"], 1804800)
+        before_clear = configparser.ConfigParser()
+        before_clear.read(self.override, encoding="utf-8")
+        self.assertEqual(before_clear.get("profile.balanced", "gpu_max_mhz"), "550")
+        self.assertEqual(before_clear.get("profile.balanced", "cpu_max_policy6"), "2438400")
+        self.assertFalse(before_clear.has_option("profile.balanced", "gpu_max"))
+
+        balanced = power.patch_power_config([
+            {**change, "value": None} for change in changes
+        ])["profiles"]["balanced"]
+
+        self.assertIsNone(balanced["gpu_max_mhz"])
+        self.assertEqual(balanced["gpu_max"], "0.60")
+        self.assertNotIn("cpu_max_policy6", balanced)
+        after_clear = configparser.ConfigParser()
+        after_clear.read(self.override, encoding="utf-8")
+        self.assertEqual(dict(after_clear["profile.balanced"]), {
+            "cpu_max_policy8": "1804800",
+            "hand_written": "keep",
+        })
+
+    def test_absolute_gpu_min_uses_the_same_opp_as_the_legacy_max(self):
+        limits = {"gpuHz": [257_000_000, 550_500_000, 650_000_000, 900_000_000]}
+        self.enterContext(mock.patch.object(power, "freq_limits", return_value=limits))
+        power.patch_power_config([self.change("0.65")])
+        edit_min = {"path": ["profiles", "balanced", "gpu_min_mhz"], "value": 550}
+
+        balanced = power.patch_power_config([edit_min])["profiles"]["balanced"]
+        self.assertEqual(balanced["gpu_min_mhz"], 550)
+        before_invalid_edit = self.override.read_bytes()
+        with self.assertRaisesRegex(ValueError, "GPU minimum exceeds maximum"):
+            power.patch_power_config([{**edit_min, "value": 650}])
+        self.assertEqual(self.override.read_bytes(), before_invalid_edit)
 
     def test_performance_edit_preserves_legacy_extreme_values(self):
         factory = configparser.ConfigParser()

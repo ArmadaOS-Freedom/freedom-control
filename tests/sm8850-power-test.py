@@ -99,14 +99,6 @@ def load_plugin_power():
         sys.path.insert(0, str(PY_MODULES))
     import armada_control  # noqa: F401  (empty package marker)
 
-    system = types.ModuleType("armada_control.system")
-    system.ENV = {}
-
-    def device_env():
-        return dict(system.ENV)
-
-    system.device_env = device_env
-
     privileged = types.ModuleType("armada_control.privileged")
     privileged.calls = []
 
@@ -116,8 +108,11 @@ def load_plugin_power():
 
     privileged.call = call
 
-    sys.modules["armada_control.system"] = system
     sys.modules["armada_control.privileged"] = privileged
+    from armada_control import system
+
+    system.ENV = {}
+    system.device_env = lambda: dict(system.ENV)
     from armada_control import power
 
     return power, system
@@ -262,6 +257,65 @@ class DaemonConfigTest(unittest.TestCase):
         target = power.cpu_max_target(settings, 0, freqs)
         self.assertLess(target, freqs[-1])
         self.assertEqual(power.choose_at_most(freqs, target), 2227200)
+
+    def test_custom_cpu_frequency_wins_over_legacy_ratio(self):
+        self.write_chip()
+        power = self.daemon(etc_text=(
+            "[profile.eco]\n"
+            "cpu_max=0.35\n"
+            "cpu_underclock=custom\n"
+            "cpu_max_policy0=2227200\n"
+            "cpu_max_policy6=3398400\n"
+        ))
+        _, power.underclock_config, _, power.profile_config, _, _, _ = power.parse_config()
+        power.apply_underclock_refs()
+        settings = power.profile_config["eco"]
+        self.assertEqual(power.cpu_max_target(settings, 0, OPP[0]), 2227200)
+        self.assertEqual(power.cpu_max_target(settings, 7, OPP[6], [6, 7]), 3398400)
+        self.assertEqual(
+            power.cpu_max_target(settings, 8, OPP[6], [8]),
+            int(OPP[6][-1] * 0.35),
+        )
+
+    def test_explicit_gpu_frequency_matches_applied_opp(self):
+        power = self.daemon(etc_text=(
+            "[profile.eco]\n"
+            "gpu_min=0.45\n"
+            "gpu_max=0.80\n"
+            "gpu_min_mhz=587\n"
+            "gpu_max_mhz=441\n"
+        ))
+        power.profile_config = power.parse_config()[3]
+        power.profile = "eco"
+        power.gpu = self.tmp / "gpu"
+        power.gpu.mkdir()
+        (power.gpu / "available_frequencies").write_text(
+            "305000000 441600000 587000000 700000000 925000000\n",
+            encoding="utf-8",
+        )
+        settings = power.profile_settings()
+        for min_mhz, max_mhz, expected in (
+            (305, 441, (305000000, 441600000)),
+            (441, 587, (441600000, 587000000)),
+            (587, 441, (441600000, 441600000)),
+            (None, None, (441600000, 700000000)),
+        ):
+            with self.subTest(min_mhz=min_mhz, max_mhz=max_mhz):
+                settings["gpu_min_mhz"] = min_mhz
+                settings["gpu_max_mhz"] = max_mhz
+                self.assertEqual(power.resolved_gpu_auto_limits(), expected)
+                power.apply_gpu_auto()
+                for attr, value in zip(("min_freq", "max_freq"), expected):
+                    self.assertEqual(
+                        int((power.gpu / attr).read_text(encoding="utf-8")),
+                        value,
+                    )
+
+        # Reparse to verify the explicit values entered storage, not just the
+        # in-memory settings used by the runtime assertions above.
+        parsed = power.parse_config()[3]["eco"]
+        self.assertEqual(parsed["gpu_min_mhz"], 587)
+        self.assertEqual(parsed["gpu_max_mhz"], 441)
 
     def test_other_soc_keeps_table_priority(self):
         power = POWERD.ArmadaPower.__new__(POWERD.ArmadaPower)
@@ -430,6 +484,7 @@ class DaemonConfigTest(unittest.TestCase):
         self.assertEqual(values.get("ARMADA_SOC_CLASS"), "SM8850")
         self.assertEqual(values.get("ARMADA_PRIME_CORES"), "6-7")
         self.assertEqual(values.get("ARMADA_BIG_CORES"), "0-7")
+        self.assertEqual(values.get("ARMADA_MIDDLE_CORES"), "0-5")
         self.assertEqual(values.get("ARMADA_LITTLE_CORES"), "")
         # description metadata only: neither factory layer assigns game masks
         global_tweaks = json.loads(GAME_TWEAKS.read_text(encoding="utf-8"))["global"]
@@ -637,6 +692,11 @@ class QuietThermalBoostTest(unittest.TestCase):
 
             caller_uid.return_value = (0,)
             reply = mock.Mock()
+            power.handle_thermal_boost(connection, ":1.2", "SetExtremeThermalBoost", enable, reply)
+            reply.return_dbus_error.assert_called_once()
+            self.assert_restored(self.boost)
+            power.thermal_sleep_fd = 12
+            reply = mock.Mock()
             power.handle_thermal_boost(
                 connection, ":1.2", "SetExtremeThermalBoost", enable, reply,
             )
@@ -662,13 +722,23 @@ class QuietThermalBoostTest(unittest.TestCase):
         power = self.daemon("extreme")
         self.assertTrue(self.boost.set_enabled(True))
         params = mock.Mock()
+        power.thermal_sleep_fd = 12
+        def close_after_restore(_fd):
+            self.assert_restored(self.boost)
+
         params.unpack.return_value = (True,)
-        power.handle_prepare_for_sleep(None, None, None, None, None, params)
+        with mock.patch.object(POWERD.os, "close", side_effect=close_after_restore) as close:
+            power.handle_prepare_for_sleep(None, None, None, None, None, params)
+        close.assert_called_once_with(12)
+        self.assertIsNone(power.thermal_sleep_fd)
         self.assertTrue(power.preparing_sleep)
         self.assert_restored(self.boost)
 
         params.unpack.return_value = (False,)
-        power.handle_prepare_for_sleep(None, None, None, None, None, params)
+        connection = mock.Mock()
+        with mock.patch.object(power, "acquire_thermal_sleep_delay") as acquire:
+            power.handle_prepare_for_sleep(connection, None, None, None, None, params)
+        acquire.assert_called_once_with(connection)
         self.assertFalse(power.preparing_sleep)
         self.assert_restored(self.boost)
 
