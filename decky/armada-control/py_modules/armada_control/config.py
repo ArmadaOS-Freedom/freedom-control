@@ -1,3 +1,4 @@
+from .battery import supported as bypass_charge_supported
 from .power import factory_power_defaults, parse_power
 from .rgb import rgb_supported
 from .steam import installed_games
@@ -64,6 +65,7 @@ def build_device_config(power=None):
     return {
         "chargingFanPwm": int(power["fan"].get("charging_pwm", 0)),
         "fanSupported": fan_supported(),
+        "bypassSupported": bypass_charge_supported(),
     }
 
 

@@ -117,6 +117,8 @@ def parsed_power(parser):
             "gpu_max": parser.get(section, "gpu_max"),
             "gpu_min": parser.get(section, "gpu_min"),
             "fan_curve": parser.get(section, "fan_curve"),
+            "bypass_charge": "1" if parser.get(section, "bypass_charge", fallback="0").strip().lower()
+            in ("1", "true", "yes", "on") else "0",
         }
     for section in parser.sections():
         if section.startswith("fan_curve."):
@@ -137,8 +139,9 @@ def parsed_power(parser):
 
 
 # Only editable fields are written to /etc; factory-only fields stay in /usr.
-EDITABLE_KEYS = ("cpu_governor", "cpu_max", "cpu_underclock", "gpu_max", "gpu_min", "fan_curve")
+EDITABLE_KEYS = ("cpu_governor", "cpu_max", "cpu_underclock", "gpu_max", "gpu_min", "fan_curve", "bypass_charge")
 NUMERIC_KEYS = ("cpu_max", "gpu_max", "gpu_min")
+SWITCH_KEYS = ("bypass_charge",)
 
 
 def profile_overrides(profile):
@@ -230,6 +233,8 @@ def _power_change(change):
             number = float(value)
             if not math.isfinite(number) or not 0 <= number <= 1:
                 raise ValueError("power ratio out of range")
+        if path[2] in SWITCH_KEYS and value not in ("0", "1"):
+            raise ValueError("power switch out of range")
         return tuple(path), value
     raise ValueError("invalid power field")
 
@@ -247,7 +252,7 @@ def preserved_extreme(parser, updates):
         return {}
     return {
         key: parser.get("profile.performance", key) for key in EDITABLE_KEYS
-        if not parser.has_option(section, key)
+        if not parser.has_option(section, key) and parser.has_option("profile.performance", key)
     }
 
 

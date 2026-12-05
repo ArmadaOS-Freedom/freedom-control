@@ -58,6 +58,8 @@ export const zhCN = {
   "power.profileSettings": "功耗方案设置",
   "compatibility.gameProfileSettings": "游戏方案设置",
   "power.fanCurve": "风扇曲线",
+"power.bypassCharge": "旁路供电",
+"power.bypassChargeDesc": "游戏内使用该功耗方案时把电量保持在 80% 并由充电器直接供电，退出游戏后恢复充电上限。",
   "power.cpuGovernor": "CPU 调频策略",
   "power.cpuUnderclock": "CPU 降频幅度",
   "power.cpuMax": "CPU 最高频率 (%)",

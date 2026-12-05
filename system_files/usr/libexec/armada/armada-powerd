@@ -31,6 +31,20 @@ STATE_FILE = Path("/var/lib/armada/powerd.state")
 FACTORY_CONFIG_FILE = Path("/usr/share/armada/power-profiles.conf")
 CONFIG_FILE = Path("/etc/armada/power-profiles.conf")
 FAN_SAFE_PWM = 128
+# Bypass charging: the EC charge window is kept in sysfs. The daemon applies
+# the bypass window only while a game runs with a profile that asks for it, and
+# restores the window it found before taking control.
+CHARGE_END = Path("/sys/class/power_supply/battery/charge_control_end_threshold")
+CHARGE_START = Path("/sys/class/power_supply/battery/charge_control_start_threshold")
+BYPASS_CHARGE_WINDOW = (80, 70)
+FULL_CHARGE_WINDOW = (100, 95)
+# Window saved before the daemon took over. A reboot or an OS switch in the
+# middle of a session would otherwise leave the bypass window behind for the
+# next boot (including the Android installation) to inherit.
+CHARGE_STATE = Path("/var/lib/armada/powerd.charge")
+# reaper AppIds owned by the Steam client itself, not by a running game.
+STEAM_UI_APPIDS = (0, 769)
+GAME_SCAN_INTERVAL = 10.0
 # Bounds live download-mode leases: each costs a pipe plus a main-loop watch,
 # and all bus calls are serialized, so one global cap suffices.
 MAX_DOWNLOAD_HANDLES = 64
@@ -153,6 +167,33 @@ def write_text(path, value):
     except OSError as exc:
         print(f"armada-powerd: write failed {path}: {exc}", file=sys.stderr)
         return False
+
+
+def read_charge_state():
+    try:
+        end, start = read_text(CHARGE_STATE).split()
+        return (int(end), int(start))
+    except (OSError, ValueError):
+        return None
+
+
+def write_charge_state(window):
+    if window is None:
+        try:
+            CHARGE_STATE.unlink()
+        except OSError:
+            pass
+        return
+    try:
+        CHARGE_STATE.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        print(f"armada-powerd: cannot create {CHARGE_STATE.parent}: {exc}", file=sys.stderr)
+        return
+    write_text(CHARGE_STATE, f"{window[0]} {window[1]}")
+
+
+def write_charge_window(window):
+    return all(write_text(path, value) for path, value in zip((CHARGE_END, CHARGE_START), window))
 
 
 def restore_factory_config(reason):
@@ -293,6 +334,11 @@ class ArmadaPower:
         self.scx_failed = None
         self.scx_warned = set()
         self.cap_miss_warned = set()
+        self.bypass_active = False
+        self.charge_saved = None
+        self.charge_checked = False
+        self.game_appid_value = 0
+        self.game_scan_at = 0.0
         self.load_config()
         self.profile = self.default_profile
         self.discover()
@@ -408,6 +454,8 @@ class ArmadaPower:
                 "gpu_max": require_ratio(parser, section, "gpu_max"),
                 "gpu_min": require_ratio(parser, section, "gpu_min"),
                 "fan_curve": fan_curve,
+                "bypass_charge": parser.get(section, "bypass_charge", fallback="0").strip().lower()
+                in ("1", "true", "yes", "on"),
                 "cpu_max_policy": {},
             }
             if curve:
@@ -954,8 +1002,81 @@ class ArmadaPower:
         floor = self.fan_config["charging_pwm"]
         return max(target, floor) if floor and external_power_online() else target
 
+    def game_appid(self):
+        # reaper carries AppId=<n> in argv; the client itself uses 0 and 769.
+        now = time.monotonic()
+        if now - getattr(self, "game_scan_at", 0.0) < GAME_SCAN_INTERVAL:
+            return getattr(self, "game_appid_value", 0)
+        self.game_scan_at = now
+        appid = 0
+        try:
+            entries = list(Path("/proc").iterdir())
+        except OSError:
+            entries = []
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            try:
+                cmdline = (entry / "cmdline").read_bytes()
+            except OSError:
+                continue
+            if b"reaper" not in cmdline or b"SteamLaunch" not in cmdline:
+                continue
+            for field in cmdline.split(b"\0"):
+                if not field.startswith(b"AppId="):
+                    continue
+                try:
+                    candidate = int(field[len(b"AppId="):])
+                except ValueError:
+                    continue
+                if candidate and candidate not in STEAM_UI_APPIDS:
+                    appid = candidate
+        self.game_appid_value = appid
+        return appid
+
+    def restore_leftover_charge_window(self):
+        # A session killed mid-bypass (reboot, OS switch) leaves the bypass
+        # window in sysfs; put the saved window back before anything else.
+        saved = read_charge_state()
+        if saved is None:
+            write_charge_state(None)
+            return
+        if write_charge_window(saved):
+            print(
+                f"armada-powerd: restored charge window {saved[0]}/{saved[1]} left by an interrupted bypass",
+                file=sys.stderr,
+            )
+        write_charge_state(None)
+
+    def charge_tick(self):
+        # Bypass charging only applies while a game runs, so a desk session keeps
+        # charging normally. The window found before bypass is what we restore.
+        if not CHARGE_END.exists() or not CHARGE_START.exists():
+            return
+        if not getattr(self, "charge_checked", False):
+            self.charge_checked = True
+            self.restore_leftover_charge_window()
+        active = bool(self.game_appid()) and bool(self.profile_settings().get("bypass_charge"))
+        if active == getattr(self, "bypass_active", False):
+            return
+        if active:
+            self.charge_saved = read_charge_state()
+            if self.charge_saved is None:
+                try:
+                    self.charge_saved = (int(read_text(CHARGE_END)), int(read_text(CHARGE_START)))
+                except ValueError:
+                    self.charge_saved = None
+            window = BYPASS_CHARGE_WINDOW
+        else:
+            window = getattr(self, "charge_saved", None) or read_charge_state() or FULL_CHARGE_WINDOW
+        if not write_charge_window(window):
+            return
+        write_charge_state(self.charge_saved if active else None)
+        self.bypass_active = active
+
     def fan_tick(self):
         self.perf_tick()
+        self.charge_tick()
         try:
             if not self.fan_pwm:
                 sd_notify("WATCHDOG=1")
