@@ -1,7 +1,7 @@
 import { PanelSection } from "@decky/ui";
 import { useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import { ButtonRow, SelectEdit, SliderEdit } from "../components/widgets";
+import { ButtonRow, SelectEdit, SliderEdit, ToggleRow } from "../components/widgets";
 import { t, translateLabel } from "../i18n";
 import { clone, titleCase, update } from "../lib/util";
 import type { Config, PanelConfig, PowerProfile } from "../types";
@@ -58,6 +58,14 @@ export function Power({ config, setConfig }: { config: PanelConfig & Pick<Config
       <PanelSection title={t("power.profileSettings")}>
         {config.fanSupported ? (
           <SelectEdit label={t("power.fanCurve")} value={p.fan_curve} options={fanCurves} onChange={(v) => setProfileValue("fan_curve", v)} />
+        ) : null}
+        {config.bypassSupported ? (
+          <ToggleRow
+            label={t("power.bypassCharge")}
+            value={p.bypass_charge === "1"}
+            description={t("power.bypassChargeDesc")}
+            onChange={(value) => setProfileValue("bypass_charge", value ? "1" : "0")}
+          />
         ) : null}
         {(config.perf?.governors?.length ?? 0) > 0 ? (
           <SelectEdit
