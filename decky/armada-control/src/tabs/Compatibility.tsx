@@ -276,6 +276,8 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     view.current?.TakeFocus();
   }, [editing]);
   const [resolution, setResolution] = useState("Default");
+  const [loadedResolutionKey, setLoadedResolutionKey] = useState("");
+  const [resolutionResetVersion, setResolutionResetVersion] = useState(0);
   const [defaultResolution, setDefaultResolution] = useState(getGlobalResolution);
   const [initializingResolution, setInitializingResolution] = useState(true);
   const [resolutionMessage, setResolutionMessage] = useState("");
@@ -327,8 +329,10 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     if (!globalToolMissing) return undefined;
     return getCompatMappedAppids(globalTool).catch(() => null);
   };
+  const resolutionKey = `${game?.appid || ""}:${resolutionResetVersion}`;
   useEffect(() => {
     let cancelled = false;
+    setLoadedResolutionKey("");
     async function loadResolution() {
       if (!game?.appid) {
         setResolution("Default");
@@ -343,13 +347,15 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
         }
       } catch {
         if (!cancelled) setResolutionMessage(t("compatibility.resolutionUnavailable"));
+      } finally {
+        if (!cancelled) setLoadedResolutionKey(resolutionKey);
       }
     }
     loadResolution();
     return () => {
       cancelled = true;
     };
-  }, [apps, game?.appid]);
+  }, [apps, game?.appid, resolutionKey]);
   useEffect(() => {
     setCustomSelected(false);
     setCustomCores(false);
@@ -475,6 +481,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
           if (selectedAppidRef.current === appid) {
             setResolution("Default");
             setResolutionMessage("");
+            setResolutionResetVersion((version) => version + 1);
           }
         } catch (error) {
         }
@@ -542,6 +549,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       ]);
       await saveCompatApplied(handledGameAppids());
       setResolution("Default");
+      setResolutionResetVersion((version) => version + 1);
       if (selectedAppid && selectedAppidRef.current === selectedAppid) {
         const state = await resolveCompatState(selectedAppid);
         if (selectedAppidRef.current === selectedAppid) setCurrentTool(compatSelection(state, activeGlobalTool));
@@ -961,7 +969,12 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
         ) : (
           <>
             <SelectEdit label={t("compatibility.tool")} value={currentTool} options={perGameToolOptions} onChange={onSelectPerGameTool} />
-            <GameResolutionEdit key={game?.appid} value={resolution} onChange={setSteamResolution} />
+            <GameResolutionEdit
+              key={resolutionKey}
+              value={resolution}
+              onChange={setSteamResolution}
+              disabled={loadedResolutionKey !== resolutionKey || resettingGame || resettingAll}
+            />
           </>
         )}
         {resolutionMessage ? <Field label={t("common.status")} description={resolutionMessage} /> : null}
