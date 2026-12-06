@@ -58,6 +58,8 @@ export const ptBR = {
   "power.profileSettings": "CONFIGURAÇÕES DO PERFIL",
   "compatibility.gameProfileSettings": "CONFIGURAÇÕES DO PERFIL DE JOGO",
   "power.fanCurve": "Curva da ventoinha",
+"power.bypassCharge": "Carga em bypass",
+"power.bypassChargeDesc": "Mantém a bateria em 80% e usa o carregador enquanto este perfil estiver ativo no jogo. A janela de carga é restaurada ao sair do jogo.",
   "power.cpuGovernor": "Governador de CPU",
   "power.cpuUnderclock": "Underclock da CPU",
   "power.cpuMax": "Uso máximo da CPU (%)",

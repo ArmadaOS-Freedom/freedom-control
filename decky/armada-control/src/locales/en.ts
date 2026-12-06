@@ -56,6 +56,8 @@ export const en = {
   "power.profileSettings": "PROFILE SETTINGS",
   "compatibility.gameProfileSettings": "GAME PROFILE SETTINGS",
   "power.fanCurve": "Fan Curve",
+"power.bypassCharge": "Bypass Charging",
+"power.bypassChargeDesc": "Keeps the battery at 80% and runs from the charger while this profile is active in a game. The charge window is restored when the game exits.",
   "power.cpuGovernor": "CPU Governor",
   "power.cpuUnderclock": "CPU Underclock",
   "power.cpuMax": "CPU Max (%)",

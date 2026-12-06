@@ -6,6 +6,7 @@ export interface PowerProfile {
   gpu_max: string;
   gpu_min: string;
   fan_curve: string;
+  bypass_charge: string;
 }
 
 export interface FanCurve {
@@ -163,6 +164,7 @@ export interface Config {
   bottomScreenBrightness: number;
   chargingFanPwm: number;
   fanSupported: boolean;
+  bypassSupported: boolean;
   sshEnabled: boolean;
   swipeGesturesEnabled: boolean;
   swipeGesturesInGameEnabled: boolean;
