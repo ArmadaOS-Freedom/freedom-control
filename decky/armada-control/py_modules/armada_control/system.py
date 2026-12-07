@@ -103,22 +103,22 @@ def _extreme_thermal_boost_call(method, reply_type, *arguments):
     except ValueError as exc:
         raise RuntimeError(f"Invalid power service response to {method}") from exc
     flags = reply.get("data") if isinstance(reply, dict) else None
-    if (not isinstance(flags, list) or reply.get("type") != reply_type
-            or len(flags) != len(reply_type) or any(type(flag) is not bool for flag in flags)):
+    allowed_types = (reply_type,) if isinstance(reply_type, str) else reply_type
+    actual_type = reply.get("type") if isinstance(reply, dict) else None
+    if (not isinstance(flags, list) or actual_type not in allowed_types
+            or len(flags) != len(actual_type) or any(type(flag) is not bool for flag in flags)):
         raise RuntimeError(f"Invalid power service response to {method}")
     return flags
 
 
 def get_extreme_thermal_boost():
-    try:
-        available, active, enabled, recovery_pending = _extreme_thermal_boost_call(
-            "GetExtremeThermalBoost", "bbbb",
-        )
-    except RuntimeError:
-        # Older powerd versions do not expose the full status.
-        available = active = enabled = recovery_pending = False
+    # The old preview returns three flags. An unsupported method, timeout or
+    # malformed reply is a failed read, not proof that the trips are restored.
+    # The frontend retains its last known status on a failed read.
+    flags = _extreme_thermal_boost_call("GetExtremeThermalBoost", ("bbbb", "bbb"))
+    available, active, enabled = flags[:3]
     return {"available": available, "activeExtreme": active, "enabled": enabled,
-            "recoveryPending": recovery_pending}
+            "recoveryPending": flags[3] if len(flags) == 4 else False}
 
 
 def set_extreme_thermal_boost(enabled):
