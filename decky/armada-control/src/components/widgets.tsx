@@ -1,6 +1,6 @@
 import { ButtonItem, DialogButton, gamepadDialogClasses, DropdownItem, PanelSectionRow, SliderField, ToggleField } from "@decky/ui";
 import type { ReactNode } from "react";
-import type { ButtonItemProps, DialogButtonProps } from "@decky/ui";
+import type { ButtonItemProps, DialogButtonProps, SliderFieldProps } from "@decky/ui";
 import type { DropdownChoice } from "../types";
 
 type Option = string | DropdownChoice;
@@ -58,7 +58,21 @@ export function ToggleRow({ label, value, onChange, disabled, description }: {
   </ControlRow>;
 }
 
-export function SliderEdit({ label, value, min, max, step, onChange, format, disabled, showValue = true, wrapperClassName }: {
+export function FormattedSliderField({ label, value, showValue = true, renderValue, ...props }: SliderFieldProps & {
+  renderValue?: (value: number) => string;
+}) {
+  return <SliderField
+    {...props}
+    label={showValue && renderValue ? <span className="armada-slider-label">
+      <span>{label}</span>
+      <span className="armada-slider-value">{renderValue(value)}</span>
+    </span> : label}
+    value={value}
+    showValue={showValue && !renderValue}
+  />;
+}
+
+export function SliderEdit({ label, description, value, min, max, step, onChange, format, disabled, renderValue, showValue = true, wrapperClassName }: {
   label: ReactNode;
   value: any;
   min: number;
@@ -66,15 +80,19 @@ export function SliderEdit({ label, value, min, max, step, onChange, format, dis
   step: number;
   onChange: (value: any) => void;
   format?: (value: number) => any;
+  description?: ReactNode;
   disabled?: boolean;
+  renderValue?: (value: number) => string;
   showValue?: boolean;
   wrapperClassName?: string;
 }) {
   const numeric = Number(value);
   return <ControlRow>
-    <SliderField
+    <FormattedSliderField
       className={wrapperClassName}
       label={label}
+      description={description}
+      renderValue={renderValue}
       childrenContainerWidth="max"
       value={Number.isFinite(numeric) ? numeric : min}
       min={min}

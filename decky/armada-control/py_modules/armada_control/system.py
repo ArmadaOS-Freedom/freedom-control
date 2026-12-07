@@ -1,3 +1,4 @@
+import json
 import os
 import shlex
 import subprocess
@@ -23,14 +24,9 @@ DESKTOP_MODE_LABELS = {
     "mobile": "Plasma Mobile",
     "desktop": "Plasma Desktop"
 }
+POWER_DBUS_ADDRESS = ("org.armada.Power", "/org/armada/Power", "org.armada.Power1")
 FAN_MODE_COMMAND = [
-    "/usr/bin/busctl",
-    "--system",
-    "get-property",
-    "org.armada.Power",
-    "/org/armada/Power",
-    "org.armada.Power1",
-    "FanMode",
+    "/usr/bin/busctl", "--system", "get-property", *POWER_DBUS_ADDRESS, "FanMode",
 ]
 
 
@@ -93,6 +89,45 @@ def fan_supported():
     except ValueError:
         return False
     return value == ["s", "managed"]
+
+
+def _extreme_thermal_boost_call(method, reply_type, *arguments):
+    result = run_cmd([
+        "/usr/bin/busctl", "--system", "--json=short", "--timeout=2s", "call",
+        *POWER_DBUS_ADDRESS, method, *arguments,
+    ], timeout=3)
+    if result is None or result.returncode != 0:
+        raise RuntimeError(f"Power service could not complete {method}")
+    try:
+        reply = json.loads(result.stdout or "")
+    except ValueError as exc:
+        raise RuntimeError(f"Invalid power service response to {method}") from exc
+    flags = reply.get("data") if isinstance(reply, dict) else None
+    allowed_types = (reply_type,) if isinstance(reply_type, str) else reply_type
+    actual_type = reply.get("type") if isinstance(reply, dict) else None
+    if (not isinstance(flags, list) or actual_type not in allowed_types
+            or len(flags) != len(actual_type) or any(type(flag) is not bool for flag in flags)):
+        raise RuntimeError(f"Invalid power service response to {method}")
+    return flags
+
+
+def get_extreme_thermal_boost():
+    # The old preview returns three flags. An unsupported method, timeout or
+    # malformed reply is a failed read, not proof that the trips are restored.
+    # The frontend retains its last known status on a failed read.
+    flags = _extreme_thermal_boost_call("GetExtremeThermalBoost", ("bbbb", "bbb"))
+    available, active, enabled = flags[:3]
+    return {"available": available, "activeExtreme": active, "enabled": enabled,
+            "recoveryPending": flags[3] if len(flags) == 4 else False}
+
+
+def set_extreme_thermal_boost(enabled):
+    if type(enabled) is not bool:
+        raise ValueError("enabled must be a boolean")
+    (effective,) = _extreme_thermal_boost_call(
+        "SetExtremeThermalBoost", "b", "b", "true" if enabled else "false",
+    )
+    return effective
 
 
 def ssh_enabled():
@@ -315,6 +350,8 @@ def perf_info():
     env = device_env()
     presets = [{"data": "all", "label": "All Cores"}]
     for key, label, var in CORE_PRESET_VARS:
+        if key == "big" and env.get("ARMADA_MIDDLE_CORES"):
+            label, var = "Middle Cores", "ARMADA_MIDDLE_CORES"
         cpulist = env.get(var, "")
         if cpulist:
             presets.append({"data": key, "label": f"{label} ({cpulist})"})
@@ -328,6 +365,94 @@ def perf_info():
 
 def reapply_perf():
     return call("reapply_perf")
+
+
+def at_most(freqs, target):
+    below = [freq for freq in freqs if freq <= target]
+    return below[-1] if below else freqs[0] if freqs else 0
+
+
+def freq_list(path):
+    return sorted(int(v) for v in read_text(path).split() if v.isdigit())
+
+
+def gpu_devfreq(sysfs):
+    devfreq = sysfs / "class" / "devfreq"
+    for path in sorted(devfreq.glob("*.gpu")):
+        if (path / "available_frequencies").exists():
+            return path
+    for path in sorted(devfreq.glob("*")):
+        if "gpu" in path.name.lower() and (path / "governor").exists() and (path / "available_frequencies").exists():
+            return path
+    return None
+
+
+def cpu_policy_freqs(policy):
+    freqs = freq_list(policy / "scaling_available_frequencies")
+    if freqs:
+        return freqs
+    low = read_text(policy / "cpuinfo_min_freq")
+    high = read_text(policy / "cpuinfo_max_freq")
+    if low.isdigit() and high.isdigit():
+        return [int(low), int(high)]
+    return []
+
+
+def cpu_list_text(cpus):
+    if cpus == list(range(cpus[0], cpus[-1] + 1)):
+        return str(cpus[0]) if len(cpus) == 1 else f"{cpus[0]}-{cpus[-1]}"
+    return ",".join(str(cpu) for cpu in cpus)
+
+
+def cpu_policy_cpus(policy, policy_id):
+    for name in ("related_cpus", "affected_cpus"):
+        cpus = sorted(int(v) for v in read_text(policy / name).split() if v.isdigit())
+        if cpus:
+            return cpu_list_text(cpus)
+    return str(policy_id)
+
+
+def cpu_policies(sysfs):
+    policies = []
+    for policy in (sysfs / "devices" / "system" / "cpu" / "cpufreq").glob("policy*"):
+        suffix = policy.name.removeprefix("policy")
+        if not suffix.isdigit():
+            continue
+        khz = sorted(cpu_policy_freqs(policy))
+        if khz:
+            policy_id = int(suffix)
+            policies.append({
+                "id": policy_id,
+                "cpus": cpu_policy_cpus(policy, policy_id),
+                "khz": khz,
+                "mhz": [k // 1000 for k in khz],
+            })
+    return sorted(policies, key=lambda policy: policy["id"])
+
+
+def freq_limits(env=None, sysfs=Path("/sys")):
+    env = device_env() if env is None else env
+    gpu = gpu_devfreq(sysfs)
+    gpu_hz = freq_list(gpu / "available_frequencies") if gpu else []
+    stock = str(env.get("ARMADA_GPU_STOCK_MAX_MHZ", "")).strip()
+    stock_hz = 0
+    if gpu_hz:
+        stock_hz = gpu_hz[-1]
+        if stock.isdigit() and int(stock) > 0:
+            stock_hz = at_most(gpu_hz, int(stock) * 1_000_000 + 999_999)
+    return {
+        "gpuMhz": list(dict.fromkeys(hz // 1_000_000 for hz in gpu_hz)),
+        "gpuStockMaxMhz": stock_hz // 1_000_000,
+        "gpuStockHz": stock_hz,
+        "gpuHz": gpu_hz,
+        "cpuPolicies": cpu_policies(sysfs),
+        "cpuTopology": {
+            "big": str(env.get("ARMADA_BIG_CORES", "")).strip(),
+            "prime": str(env.get("ARMADA_PRIME_CORES", "")).strip(),
+            "middle": str(env.get("ARMADA_MIDDLE_CORES", "")).strip(),
+            "little": str(env.get("ARMADA_LITTLE_CORES", "")).strip(),
+        },
+    }
 
 
 def restart_game_mode():

@@ -15,10 +15,12 @@ from armada_control.rgb import get_rgb, set_rgb
 from armada_control.steam import compat_mapped_appids, installed_games
 from armada_control.system import (
     bottom_screen_active,
+    get_extreme_thermal_boost,
     reapply_perf,
     restart_game_mode,
     set_bottom_screen_brightness,
     set_bottom_screen_enabled,
+    set_extreme_thermal_boost,
     get_sleep_logs_enabled,
     set_mtp_enabled,
     set_desktop_mode,
@@ -131,6 +133,12 @@ class Plugin:
 
     async def get_compat_mapped_appids(self, tool):
         return await asyncio.to_thread(compat_mapped_appids, tool)
+
+    async def get_extreme_thermal_boost(self):
+        return await asyncio.to_thread(get_extreme_thermal_boost)
+
+    async def set_extreme_thermal_boost(self, enabled):
+        return await asyncio.to_thread(set_extreme_thermal_boost, enabled)
 
     async def save_power_config(self, data):
         await asyncio.to_thread(save_power_config, data)
