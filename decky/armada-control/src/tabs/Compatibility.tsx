@@ -19,7 +19,8 @@ import type { NavigationHandle } from "../components/SteamNavigation";
 import type { BackendState } from "../hooks/useBackendState";
 import { getCurrentLocale, t, translateLabel } from "../i18n";
 import { findPreset, localized, resolveEnvValues } from "../lib/envPresets";
-import { getAppResolution, getGlobalResolution, initializeGlobalResolution, resolutionOptions, setGlobalResolution } from "../lib/steamSettings";
+import { getAppResolution, getGlobalResolution, initializeGlobalResolution, setGlobalResolution } from "../lib/steamSettings";
+import { GameResolutionEdit } from "../components/GameResolutionEdit";
 import { clone } from "../lib/util";
 import { normalizeSchedulerSelection } from "../lib/schedulerSelection";
 import { availableGames, gameDisplayName } from "../lib/games";
@@ -275,6 +276,8 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     view.current?.TakeFocus();
   }, [editing]);
   const [resolution, setResolution] = useState("Default");
+  const [loadedResolutionKey, setLoadedResolutionKey] = useState("");
+  const [resolutionResetVersion, setResolutionResetVersion] = useState(0);
   const [defaultResolution, setDefaultResolution] = useState(getGlobalResolution);
   const [initializingResolution, setInitializingResolution] = useState(true);
   const [resolutionMessage, setResolutionMessage] = useState("");
@@ -326,8 +329,10 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     if (!globalToolMissing) return undefined;
     return getCompatMappedAppids(globalTool).catch(() => null);
   };
+  const resolutionKey = `${game?.appid || ""}:${resolutionResetVersion}`;
   useEffect(() => {
     let cancelled = false;
+    setLoadedResolutionKey("");
     async function loadResolution() {
       if (!game?.appid) {
         setResolution("Default");
@@ -342,13 +347,15 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
         }
       } catch {
         if (!cancelled) setResolutionMessage(t("compatibility.resolutionUnavailable"));
+      } finally {
+        if (!cancelled) setLoadedResolutionKey(resolutionKey);
       }
     }
     loadResolution();
     return () => {
       cancelled = true;
     };
-  }, [apps, game?.appid]);
+  }, [apps, game?.appid, resolutionKey]);
   useEffect(() => {
     setCustomSelected(false);
     setCustomCores(false);
@@ -474,6 +481,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
           if (selectedAppidRef.current === appid) {
             setResolution("Default");
             setResolutionMessage("");
+            setResolutionResetVersion((version) => version + 1);
           }
         } catch (error) {
         }
@@ -482,25 +490,33 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       setResettingGame(false);
     }
   };
-  const setSteamResolution = async (value: string) => {
-    setResolution(value);
-    if (!game?.appid || !apps?.SetAppResolutionOverride) return;
+  const setSteamResolution = async (value: string): Promise<boolean> => {
+    const appid = game?.appid;
+    if (!appid || !apps?.SetAppResolutionOverride) {
+      setResolutionMessage(t("compatibility.resolutionUnavailable"));
+      return false;
+    }
     try {
-      await apps.SetAppResolutionOverride(Number(game.appid), value);
-      setResolutionMessage("");
+      await apps.SetAppResolutionOverride(Number(appid), value);
+      if (selectedAppidRef.current === appid) {
+        setResolution(value);
+        setResolutionMessage("");
+      }
+      return true;
     } catch (error) {
-      setResolutionMessage(t("compatibility.setResolutionError"));
+      if (selectedAppidRef.current === appid) setResolutionMessage(t("compatibility.setResolutionError"));
+      return false;
     }
   };
-  const setSteamDefaultResolution = async (value: string) => {
-    const previous = defaultResolution;
+  const setSteamDefaultResolution = async (value: string): Promise<boolean> => {
     try {
       const applied = await setGlobalResolution(value);
       setResolutionMessage("");
       setDefaultResolution(applied || "Default");
+      return true;
     } catch (error) {
-      setDefaultResolution(previous);
       setResolutionMessage(t("compatibility.setDefaultResolutionError"));
+      return false;
     }
   };
   const resetAllGames = async () => {
@@ -533,6 +549,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       ]);
       await saveCompatApplied(handledGameAppids());
       setResolution("Default");
+      setResolutionResetVersion((version) => version + 1);
       if (selectedAppid && selectedAppidRef.current === selectedAppid) {
         const state = await resolveCompatState(selectedAppid);
         if (selectedAppidRef.current === selectedAppid) setCurrentTool(compatSelection(state, activeGlobalTool));
@@ -947,12 +964,17 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
                 }}
               />
             )}
-            <SelectEdit label={t("compatibility.gameResolution")} value={defaultResolution} options={resolutionOptions.map((option) => ({ ...option, label: translateLabel(option.label) }))} onChange={setSteamDefaultResolution} disabled={initializingResolution} />
+            <GameResolutionEdit key="default-resolution" value={defaultResolution} onChange={setSteamDefaultResolution} disabled={initializingResolution} />
           </>
         ) : (
           <>
             <SelectEdit label={t("compatibility.tool")} value={currentTool} options={perGameToolOptions} onChange={onSelectPerGameTool} />
-            <SelectEdit label={t("compatibility.gameResolution")} value={resolution} options={resolutionOptions.map((option) => ({ ...option, label: translateLabel(option.label) }))} onChange={setSteamResolution} />
+            <GameResolutionEdit
+              key={resolutionKey}
+              value={resolution}
+              onChange={setSteamResolution}
+              disabled={loadedResolutionKey !== resolutionKey || resettingGame || resettingAll}
+            />
           </>
         )}
         {resolutionMessage ? <Field label={t("common.status")} description={resolutionMessage} /> : null}

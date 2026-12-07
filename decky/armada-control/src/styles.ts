@@ -61,6 +61,20 @@ export const styles = `
         color: #ff6b6b;
         opacity: 1;
       }
+      .armada-custom-resolution {
+        width: 100%;
+        min-width: 0;
+      }
+      .armada-resolution-dimensions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      .armada-resolution-dimensions > div {
+        flex: 1;
+        min-width: 0;
+      }
       .armada-control-tabs .armada-advanced-group {
         margin: 0 8px;
       }
