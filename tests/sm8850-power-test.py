@@ -742,6 +742,32 @@ class QuietThermalBoostTest(unittest.TestCase):
         self.assertFalse(power.preparing_sleep)
         self.assert_restored(self.boost)
 
+    def test_status_reports_pending_until_all_stock_trips_are_restored(self):
+        power = self.daemon("extreme")
+        power.thermal_sleep_fd = 12
+        self.assertTrue(self.boost.set_enabled(True))
+        power.profile = "performance"
+        glib = types.SimpleNamespace(Variant=lambda signature, values: (signature, values))
+        write = self.boost._write_trip
+
+        def fail_one_trip(path, value):
+            if path == self.passive[3]:
+                raise OSError("injected write failure")
+            write(path, value)
+
+        with mock.patch.object(POWERD, "GLib", glib, create=True):
+            with mock.patch.object(self.boost, "_write_trip", side_effect=fail_one_trip):
+                power.apply_profile()
+                reply = mock.Mock()
+                power.handle_thermal_boost(None, None, "GetExtremeThermalBoost", None, reply)
+                reply.return_value.assert_called_once_with(("(bbbb)", (False, False, False, True)))
+                self.assertTrue(self.marker.exists())
+                self.assertEqual(self.passive_readback()[3], self.disabled[3])
+            reply = mock.Mock()
+            power.handle_thermal_boost(None, None, "GetExtremeThermalBoost", None, reply)
+            reply.return_value.assert_called_once_with(("(bbbb)", (True, False, False, False)))
+            self.assert_restored(self.boost)
+
     def test_stock_layout_and_explicit_disable(self):
         self.assertTrue(self.boost.available())
         self.assert_restored(self.boost)

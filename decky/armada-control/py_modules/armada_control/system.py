@@ -111,11 +111,14 @@ def _extreme_thermal_boost_call(method, reply_type, *arguments):
 
 def get_extreme_thermal_boost():
     try:
-        available, active, enabled = _extreme_thermal_boost_call("GetExtremeThermalBoost", "bbb")
+        available, active, enabled, recovery_pending = _extreme_thermal_boost_call(
+            "GetExtremeThermalBoost", "bbbb",
+        )
     except RuntimeError:
-        # Older powerd versions do not expose this feature.
-        available = active = enabled = False
-    return {"available": available, "activeExtreme": active, "enabled": enabled}
+        # Older powerd versions do not expose the full status.
+        available = active = enabled = recovery_pending = False
+    return {"available": available, "activeExtreme": active, "enabled": enabled,
+            "recoveryPending": recovery_pending}
 
 
 def set_extreme_thermal_boost(enabled):

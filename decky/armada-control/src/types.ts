@@ -92,6 +92,7 @@ export interface ExtremeThermalBoostState {
   available: boolean;
   activeExtreme: boolean;
   enabled: boolean;
+  recoveryPending: boolean;
 }
 
 export interface HomePowerState {

@@ -4,9 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { getExtremeThermalBoost, setExtremeThermalBoost } from "../backend";
 import { useBackendState } from "../hooks/useBackendState";
 import { t } from "../i18n";
-import { ToggleRow } from "./widgets";
+import { ButtonRow, ToggleRow } from "./widgets";
 
-export function ExtremeThermalBoostSetting() {
+export function ExtremeThermalBoostSetting({ showToggle }: { showToggle: boolean }) {
   const { value, setValue, refresh } = useBackendState(getExtremeThermalBoost, 2000);
   const [saving, setSaving] = useState(false);
   const busy = useRef(false);
@@ -37,7 +37,19 @@ export function ExtremeThermalBoostSetting() {
     }
   }
 
-  if (!value?.available) return null;
+  if (value?.recoveryPending) {
+    return (
+      <ButtonRow
+        label={t("power.thermalBoostRecoveryTitle")}
+        description={t("power.thermalBoostRecoveryDescription")}
+        disabled={saving}
+        onClick={() => { void apply(false); }}
+      >
+        {t("power.thermalBoostRetryRestore")}
+      </ButtonRow>
+    );
+  }
+  if (!showToggle || !value?.available) return null;
 
   return (
     <ToggleRow

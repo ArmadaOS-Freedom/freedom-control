@@ -21,11 +21,18 @@ class ExtremeThermalBoostTests(unittest.TestCase):
 
     @mock.patch.object(system, "run_cmd")
     def test_read_returns_live_status(self, run_cmd):
-        run_cmd.return_value = completed('{"type":"bbb","data":[true,true,false]}')
+        run_cmd.return_value = completed('{"type":"bbbb","data":[true,true,false,false]}')
         self.assertEqual(system.get_extreme_thermal_boost(), {
-            "available": True, "activeExtreme": True, "enabled": False,
+            "available": True, "activeExtreme": True, "enabled": False, "recoveryPending": False,
         })
         run_cmd.assert_called_once_with(self.COMMAND + ["GetExtremeThermalBoost"], timeout=3)
+
+    @mock.patch.object(system, "run_cmd")
+    def test_recovery_state_stays_visible_when_unavailable(self, run_cmd):
+        run_cmd.return_value = completed('{"type":"bbbb","data":[false,false,false,true]}')
+        self.assertEqual(system.get_extreme_thermal_boost(), {
+            "available": False, "activeExtreme": False, "enabled": False, "recoveryPending": True,
+        })
 
     @mock.patch.object(system, "run_cmd")
     def test_old_daemon_and_invalid_replies_hide_switch(self, run_cmd):
@@ -33,13 +40,14 @@ class ExtremeThermalBoostTests(unittest.TestCase):
             None,
             completed(returncode=1),
             completed("not JSON"),
-            completed('{"type":"bbb","data":[true,"yes",false]}'),
-            completed('{"type":"bbb","data":[true]}'),
+            completed('{"type":"bbbb","data":[true,"yes",false,false]}'),
+            completed('{"type":"bbbb","data":[true,true,false]}'),
+            completed('{"type":"bbb","data":[true,true,false]}'),
         ):
             with self.subTest(reply=reply):
                 run_cmd.return_value = reply
                 self.assertEqual(system.get_extreme_thermal_boost(), {
-                    "available": False, "activeExtreme": False, "enabled": False,
+                    "available": False, "activeExtreme": False, "enabled": False, "recoveryPending": False,
                 })
 
     @mock.patch.object(system, "run_cmd")

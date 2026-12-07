@@ -154,7 +154,7 @@ export function Power({ config, setConfig }: { config: PanelConfig & Pick<Config
             onChange={(position) => setGpuMax(gpuMhz[position])}
           />
         </>}
-        {profile === "extreme" && config.deviceId === "lenovo-tb323fu" && <ExtremeThermalBoostSetting />}
+        {config.deviceId === "lenovo-tb323fu" && <ExtremeThermalBoostSetting showToggle={profile === "extreme"} />}
         <ButtonRow layout="below" onClick={resetProfile}>{t("common.resetToDefault")}</ButtonRow>
       </PanelSection>
     </>

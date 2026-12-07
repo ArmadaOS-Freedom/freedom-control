@@ -82,6 +82,7 @@ XML = f"""
       <arg type="b" name="available" direction="out"/>
       <arg type="b" name="active_extreme" direction="out"/>
       <arg type="b" name="enabled" direction="out"/>
+      <arg type="b" name="recovery_pending" direction="out"/>
     </method>
     <method name="SetExtremeThermalBoost">
       <arg type="b" name="enable" direction="in"/>
@@ -1411,8 +1412,9 @@ class ArmadaPower:
             if boost is not None:
                 boost.guard()
             available = boost is not None and self.thermal_sleep_fd is not None and boost.available()
-            reply = (available, extreme, bool(boost and boost.active))
-            invocation.return_value(GLib.Variant("(bbb)", reply))
+            recovery_pending = bool(boost and not boost.active and boost.marker.exists())
+            reply = (available, extreme, bool(boost and boost.active), recovery_pending)
+            invocation.return_value(GLib.Variant("(bbbb)", reply))
             return
 
         try:
