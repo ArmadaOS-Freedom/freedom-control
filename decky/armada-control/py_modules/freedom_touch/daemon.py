@@ -35,6 +35,7 @@ except ImportError:  # Windows is authoring-only; deployed systems are Linux.
 
 from . import collapse, session
 from .engine import TouchEngine
+from .haptics import is_elden
 from .input_adapter import (
     GUIDE_CHORD,
     QAM_CHORD,
@@ -319,6 +320,7 @@ class Daemon:
         self.overlay = None
         self.overlay_ready = False
         self.haptics = None
+        self.game_rumble = None
 
         self.capturing = False
         self.heartbeat_appid = None
@@ -575,6 +577,8 @@ class Daemon:
         enabled = bool(
             settings["enabled"] and settings.get("haptics_enabled", True)
         )
+        if self.game_rumble is not None:
+            self.game_rumble.set_strength(settings["haptics_strength"] if enabled else 0)
         self._ensure_haptics(enabled)
         if self.haptics is None:
             return
@@ -720,6 +724,9 @@ class Daemon:
         # The controller source is going away: a query still running for it
         # must never bind its composite to whatever source comes next.
         self._invalidate_probe()
+        if self.game_rumble is not None:
+            self.game_rumble.close()
+            self.game_rumble = None
         ui = self.ui
         self.ui = None
         self.source_path = None
@@ -920,7 +927,20 @@ class Daemon:
         newly_created = False
         if self.ui is None:
             try:
-                self.ui, self.source_path = self._source_factory()
+                if self._source_factory is create_source and is_elden():
+                    from .game_rumble import GameRumble
+
+                    ui, path = create_source(enable_rumble=True)
+                    try:
+                        self.game_rumble = GameRumble(ui, self._log)
+                    except Exception:
+                        ui.close()
+                        raise
+                    if self.settings.get("haptics_enabled", True):
+                        self.game_rumble.set_strength(self.settings["haptics_strength"])
+                    self.ui, self.source_path = ui, path
+                else:
+                    self.ui, self.source_path = self._source_factory()
                 newly_created = True
                 self.bridge = None
                 self.sink = None
