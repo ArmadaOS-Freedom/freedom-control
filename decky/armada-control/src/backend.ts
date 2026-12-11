@@ -1,6 +1,6 @@
 import { call } from "@decky/api";
 import type { ConfigPatch } from "./lib/configPatch";
-import type { CompatAppliedState, Config, CurvesState, DisplayOrientationSetting, DisplayOrientationState, ExtremeThermalBoostState, FanCurve, FanSettings, HomePowerState, InstalledGame, PowerConfig, PowerProfile, RgbConfig, Tweaks } from "./types";
+import type { ChargeLimitState, CompatAppliedState, Config, CurvesState, DisplayOrientationSetting, DisplayOrientationState, ExtremeThermalBoostState, FanCurve, FanSettings, HomePowerState, InstalledGame, PowerConfig, PowerProfile, RgbConfig, Tweaks } from "./types";
 
 type InitialConfig = Pick<Config, "tweaks" | "installedGames" | "fexProfiles" | "turnipDrivers" | "envPresets" | "perf" |
   "cpuDeviceClass" | "deviceId" | "rgbSupported" | "fanSupported" | "protonDefaults"> & { tweaksDefaults: Tweaks };
@@ -84,6 +84,9 @@ export const saveFanCurves = (fanCurves: Record<string, FanCurve>, fanSettings: 
 export const getCurrentTemp = () => call<[], number | null>("get_current_temp");
 export const getExtremeThermalBoost = () => call<[], ExtremeThermalBoostState>("get_extreme_thermal_boost");
 export const setExtremeThermalBoost = (enabled: boolean) => call<[boolean], boolean>("set_extreme_thermal_boost", enabled);
+export const getChargeLimit = () => call<[], ChargeLimitState | null>("get_charge_limit");
+export const setChargeLimit = (enabled: boolean) =>
+  call<[boolean], ChargeLimitState>("set_charge_limit", enabled);
 export const getHomePower = () => call<[], HomePowerState>("get_home_power");
 export const setHomePower = (enabled: boolean) => call<[boolean], HomePowerState>("set_home_power", enabled);
 export const syncHomePower = () => call<[], HomePowerState>("sync_home_power");

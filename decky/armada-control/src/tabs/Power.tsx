@@ -1,6 +1,7 @@
 import { PanelSection } from "@decky/ui";
 import { useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
+import { ChargeLimitSetting } from "../components/ChargeLimitSetting";
 import { ExtremeThermalBoostSetting } from "../components/ExtremeThermalBoostSetting";
 import { ButtonRow, SelectEdit, SliderEdit } from "../components/widgets";
 import { getCurrentLocale, t, translateLabel } from "../i18n";
@@ -98,6 +99,7 @@ export function Power({ config, setConfig }: { config: PanelConfig & Pick<Config
 
   return (
     <>
+      <ChargeLimitSetting />
       <PanelSection title={t("power.editProfile")}>
         <SelectEdit value={profile} options={profiles} onChange={setProfile} />
       </PanelSection>
