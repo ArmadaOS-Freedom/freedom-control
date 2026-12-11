@@ -1,6 +1,7 @@
 import asyncio
 import logging
 
+from armada_control.charge_limit import ChargeLimit
 from armada_control.config import (
     build_about_config,
     build_config,
@@ -46,6 +47,7 @@ logger = logging.getLogger("armada-control")
 
 class Plugin:
     def __init__(self):
+        self._charge_limit = ChargeLimit()
         self._home_power = HomePower()
         self._tf = TfLibraryService()
         self._touch = TouchController()
@@ -55,6 +57,11 @@ class Plugin:
         self._touch_policy_lock = asyncio.Lock()
 
     async def _main(self):
+        try:
+            await asyncio.to_thread(self._charge_limit.sync)
+        except Exception:
+            logger.exception("Failed to apply the saved battery charge limit")
+
         try:
             await asyncio.to_thread(self._home_power.sync)
         except Exception:
@@ -90,6 +97,12 @@ class Plugin:
             await asyncio.to_thread(self._home_power.restore)
         except Exception:
             logger.exception("Failed to restore the Steam UI refresh rate on uninstall")
+
+    async def get_charge_limit(self):
+        return await asyncio.to_thread(self._charge_limit.get_state)
+
+    async def set_charge_limit(self, enabled):
+        return await asyncio.to_thread(self._charge_limit.set_state, enabled)
 
     async def get_home_power(self):
         return await asyncio.to_thread(self._home_power.get_state)
