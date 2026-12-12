@@ -47,28 +47,46 @@ export class CompatToolsResponse {
 let transportStore: any;
 let messageClass: any;
 
-function compatTransport(): any {
-  if (!transportStore) {
-    // The minified getter has no stable signature; the module's diagnostic does.
-    let require: any;
-    window.webpackChunksteamui?.push([
-      [Symbol("armada-compat-transport")], {}, (loader: any) => { require = loader; },
-    ]);
-    const id = Object.keys(require?.m || {}).find((key) =>
-      require.m[key].toString().includes("Multiple attempts to set a default WebUI transport"),
-    );
-    if (id) {
-      for (const value of Object.values(require(id))) {
-        if (typeof value !== "function") continue;
-        let candidate;
-        try { candidate = value(); } catch { continue; }
-        if (typeof candidate?.GetDefaultTransport === "function") {
-          transportStore = candidate;
-          break;
-        }
-      }
+// Only bodies of the form `return x` are called while searching, so the scan has no side effects.
+const TRIVIAL_GETTER = /^function\s*[\w$]*\(\)\s*\{\s*return\s+[\w$]+\s*;?\s*\}$/;
+
+function transportStoreOf(value: any): any {
+  if (typeof value !== "function" || value.length !== 0) return undefined;
+  if (!TRIVIAL_GETTER.test(Function.prototype.toString.call(value))) return undefined;
+  let store: any;
+  try {
+    store = value();
+  } catch {
+    return undefined;
+  }
+  return typeof store?.GetDefaultTransport === "function"
+    && typeof store?.SetDefaultTransport === "function" ? store : undefined;
+}
+
+// Some webpack releases expose the store only through this module, outside Decky's export scan.
+function webpackTransportStore(): any {
+  let loader: any;
+  window.webpackChunksteamui?.push([
+    [Symbol("armada-compat-transport")], {}, (require: any) => { loader = require; },
+  ]);
+  const id = Object.keys(loader?.m || {}).find((key) =>
+    loader.m[key].toString().includes("Multiple attempts to set a default WebUI transport"),
+  );
+  if (!id) return undefined;
+  for (const value of Object.values(loader(id))) {
+    if (typeof value !== "function" || value.length !== 0) continue;
+    try {
+      const candidate = value();
+      if (typeof candidate?.GetDefaultTransport === "function") return candidate;
+    } catch {
+      continue;
     }
   }
+}
+
+function compatTransport(): any {
+  transportStore ||= transportStoreOf(findModuleExport((value: any) => !!transportStoreOf(value)))
+    ?? webpackTransportStore();
   messageClass ||= findModuleExport((value: any) =>
     typeof value?.Init === "function"
     && typeof value?.InitFromObject === "function"

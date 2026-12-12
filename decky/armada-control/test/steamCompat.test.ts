@@ -149,3 +149,35 @@ test("named defaults still migrate matching pins and honor Apply to New Games", 
   await api.sweepInstalledGames([game(2)]);
   assert.deepEqual(writes, [[1, experimental]]);
 });
+
+test("single and bulk resets preserve a shortcut's Steam tool even when it matches the global Proton", async () => {
+  const { api, game, writes, launchWrites } = setup();
+  const shortcut = 1073741824;
+  game(42, experimental, 250, shortcut);
+  game(43, "lepton", 250, shortcut);
+  game(44, experimental, 250);
+  api.configureCompatPolicy(experimental, true, [], [experimental]);
+  assert.equal(await api.resetCompatToolToDefault("42"), experimental);
+  assert.equal(await api.resetCompatToolToDefault("43"), "lepton");
+  api.configureCompatPolicy(api.FOLLOW_STEAM_COMPAT, true, [], [experimental]);
+  await api.resetAllGamePolicies(["42", "43", "44"]);
+  assert.deepEqual(writes, [[44, ""]]);
+  assert.deepEqual(launchWrites, [44]);
+});
+
+test("turning off automatic defaults and migrating a global tool leave shortcut pins intact", async () => {
+  const { api, game, writes } = setup();
+  const shortcut = 1073741824;
+  const games = [
+    { ...game(42, experimental, 250, shortcut), nonSteam: true },
+    { ...game(43, "lepton", 250, shortcut), nonSteam: true },
+  ];
+  api.configureCompatPolicy(experimental, true, [], [experimental]);
+  api.setAutoApplyCompat(false);
+  await api.sweepInstalledGames(games);
+  await api.migrateWindowsCompatTool(["42", "43"], experimental, stable);
+  await api.resetAllGamePolicies(["42", "43"], ["42", "43"]);
+  assert.deepEqual(writes, []);
+  assert.equal(api.compatSelection(await api.resolveCompatState("42"), api.FOLLOW_STEAM_COMPAT), experimental);
+  assert.equal(api.compatSelection(await api.resolveCompatState("43"), api.FOLLOW_STEAM_COMPAT), "lepton");
+});
