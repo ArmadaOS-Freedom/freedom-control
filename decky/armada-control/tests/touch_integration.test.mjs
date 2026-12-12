@@ -391,6 +391,7 @@ export function useConfigState() {
   "./i18n": controllerI18nUrl,
   "./icons": `export const tabIcons = { Compatibility: {}, Power: {}, Touch: {}, Fans: {}, RGB: {}, TF: {}, Advanced: {}, About: {} };`,
   "./lib/configSaveQueue": `export const waitForPendingSaves = async () => {};`,
+  "./lib/gameSettingsShortcut": `export const onGameSettingsRequest = () => () => {};`,
   "./lib/games": `export const currentGame = () => null;`,
   "./styles": `export const styles = "";`,
   "./tabs/Compatibility": `export const Compatibility = "Compatibility";`,

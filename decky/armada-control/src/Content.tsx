@@ -16,6 +16,7 @@ import { useLocale } from "./hooks/useLocale";
 import { t } from "./i18n";
 import { tabIcons } from "./icons";
 import { waitForPendingSaves } from "./lib/configSaveQueue";
+import { onGameSettingsRequest } from "./lib/gameSettingsShortcut";
 import { currentGame } from "./lib/games";
 import { styles } from "./styles";
 import { Compatibility } from "./tabs/Compatibility";
@@ -27,7 +28,7 @@ import type { Locale as TfLocale } from "./tf/i18n";
 import { tfText } from "./tf/tf_i18n";
 import { TouchContent } from "./touch/TouchContent";
 import type { Language as TouchLanguage } from "./touch/i18n";
-import type { Config, PanelConfig } from "./types";
+import type { Config, GameRef, PanelConfig } from "./types";
 
 const readStartup = async () => {
   await waitForPendingSaves();
@@ -60,6 +61,12 @@ export function Content() {
   const { config, current: configRef, setConfig } = useConfigState<PanelConfig>();
   const [gameBack, setGameBack] = useState<(() => void) | null>(null);
   const onGameBackChange = useCallback((handler: (() => void) | null) => setGameBack(() => handler), []);
+  const [requestedGame, setRequestedGame] = useState<GameRef | null>(null);
+  const consumeRequestedGame = useCallback(() => setRequestedGame(null), []);
+  useEffect(() => onGameSettingsRequest((game) => {
+    setTab("Compatibility");
+    setRequestedGame(game);
+  }), []);
   const root = useRef<HTMLDivElement>(null);
 
   const profileTab = tab === "Power" || tab === "Fans";
@@ -133,7 +140,7 @@ export function Content() {
   // Touch heartbeats and TF conversion belong to their plugin/system service.
   // The views only poll while the panel itself is active.
   const panels: Record<string, ReactNode> = config ? {
-    Compatibility: <Compatibility config={{ ...config, installedGames: library.value ?? config.installedGames }} library={library} onBackChange={onGameBackChange} setConfig={editConfig} flushTweaks={flushTweaks} />,
+    Compatibility: <Compatibility requestedGame={requestedGame} onGameOpened={consumeRequestedGame} config={{ ...config, installedGames: library.value ?? config.installedGames }} library={library} onBackChange={onGameBackChange} setConfig={editConfig} flushTweaks={flushTweaks} />,
     Power: profilesReady ? <Power config={config} setConfig={editConfig} /> : <PanelStatus state={power} />,
     Touch: tab === "Touch" ? <TouchContent locale={touchLocale} /> : null,
     Fans: profilesReady ? <Fans setConfig={setConfig} /> : <PanelStatus state={power} />,

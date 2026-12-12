@@ -139,6 +139,13 @@ export interface RgbConfig {
   saturation: number;
 }
 
+export interface GameMaintenanceState {
+  shaderCache: number;
+  fexCache: number;
+  prefix: number;
+  busy: boolean;
+}
+
 export interface GameRef {
   appid: string;
   name: string;

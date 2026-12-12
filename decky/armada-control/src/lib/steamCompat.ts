@@ -16,12 +16,12 @@ export interface CompatState {
 
 type CompatRoute = "windows" | "linux";
 
-const STEAM_SHORTCUT_APP_TYPE = 1073741824;
+export const STEAM_SHORTCUT_APP_TYPE = 1073741824;
 // EAppType 1 Game, 2 Application, 8 Demo. Tool (4) stays out so Proton, the Steam
 // Linux Runtimes and FEX never get launch options or a compat pin.
 const MANAGED_APP_TYPES = new Set([1, 2, 8]);
 
-function isManagedType(type: number | null): boolean {
+export function isManagedType(type: number | null): boolean {
   return type !== null && MANAGED_APP_TYPES.has(type);
 }
 

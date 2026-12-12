@@ -2,6 +2,13 @@ import { gamepadSliderClasses } from "@decky/ui";
 import { tabNavigationStyles } from "./components/TabNavigation.styles";
 
 export const styles = `
+      .armada-game-maintenance-title {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        width: 100%;
+      }
       .armada-control-tabs {
         box-sizing: border-box;
         margin-block-start: calc(0px - var(--armada-native-content-padding, 0px));

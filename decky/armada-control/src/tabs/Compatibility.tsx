@@ -13,6 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { Dispatch, SetStateAction } from "react";
 import { getCompatMappedAppids, reapplyPerf, restartGameMode, saveCompatApplied } from "../backend";
 import { ButtonRow, ControlRow, SelectEdit, SliderEdit, ToggleRow } from "../components/widgets";
+import { GameMaintenanceButton } from "../components/GameMaintenance";
 import { ArmadaModalRoot } from "../components/ArmadaModalRoot";
 import { SteamNavigation } from "../components/SteamNavigation";
 import type { NavigationHandle } from "../components/SteamNavigation";
@@ -248,7 +249,9 @@ function EnvVarModal({
   );
 }
 
-export function Compatibility({ config, setConfig, flushTweaks, library, onBackChange }: {
+export function Compatibility({ config, setConfig, flushTweaks, library, onBackChange, requestedGame, onGameOpened }: {
+  requestedGame: GameRef | null;
+  onGameOpened: () => void;
   config: PanelConfig;
   setConfig: Dispatch<SetStateAction<PanelConfig | null>>;
   flushTweaks: () => Promise<void>;
@@ -264,6 +267,12 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     moveFocus.current = true;
     setTarget(next);
   }, []);
+  useEffect(() => {
+    if (requestedGame) {
+      openTarget(requestedGame);
+      onGameOpened();
+    }
+  }, [requestedGame, openTarget, onGameOpened]);
   const back = useCallback(() => openTarget("library"), [openTarget]);
   useEffect(() => {
     onBackChange(editing ? back : null);
@@ -916,7 +925,13 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
 
   return (
     <SteamNavigation navRef={view} flow-children="column" noFocusRing>
-      <PanelSection title={game ? gameDisplayName(game) : t("gameSettings.defaults")}>
+      <PanelSection title={game ? undefined : t("gameSettings.defaults")}>
+        {game && <ControlRow>
+          <div className="armada-game-maintenance-title">
+            <span className="armada-game-target-label">{gameDisplayName(game)}</span>
+            <GameMaintenanceButton game={game} />
+          </div>
+        </ControlRow>}
         <ButtonRow layout="below" onClick={back}>{t("gameLibrary.back")}</ButtonRow>
         <div className="armada-compat-note">{t("compatibility.nextLaunchNotice")}</div>
       </PanelSection>
