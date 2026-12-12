@@ -312,8 +312,9 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
   const visibleGames = search ? games.filter((item) => gameDisplayName(item).toLocaleLowerCase().includes(search)) : configuredGames;
   const game = typeof target === "object" ? target : null;
   const selectedAppidRef = useRef("");
-  const activeGlobalToolRef = useRef(activeGlobalTool);
-  activeGlobalToolRef.current = activeGlobalTool;
+  const pickerDefault = game?.nonSteam ? FOLLOW_STEAM_COMPAT : activeGlobalTool;
+  const pickerDefaultRef = useRef(pickerDefault);
+  pickerDefaultRef.current = pickerDefault;
   selectedAppidRef.current = game?.appid || "";
   const tweaks = config.tweaks;
   const tweaksRef = useRef(tweaks);
@@ -376,7 +377,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     let cancelled = false;
     setCurrentTool(FOLLOW_STEAM_COMPAT);
     resolveCompatState(appid).then((state) => {
-      if (!cancelled) setCurrentTool(compatSelection(state, activeGlobalTool));
+      if (!cancelled) setCurrentTool(compatSelection(state, pickerDefault));
     });
     getAppCompatTools(appid).then((tools) => {
       if (!cancelled) setPerGameTools(tools);
@@ -384,7 +385,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     return () => {
       cancelled = true;
     };
-  }, [game?.appid, activeGlobalTool]);
+  }, [game?.appid, pickerDefault]);
   useEffect(() => {
     if (!apps?.RegisterForAppOverviewChanges) return;
     let cancelled = false;
@@ -396,7 +397,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       timer = window.setTimeout(() => {
         resolveCompatState(appid).then((state) => {
           if (!cancelled && selectedAppidRef.current === appid) {
-            setCurrentTool(compatSelection(state, activeGlobalToolRef.current));
+            setCurrentTool(compatSelection(state, pickerDefaultRef.current));
           }
         }).catch(() => {});
       }, 250);
@@ -462,7 +463,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       try {
         const tool = await resetCompatToolToDefault(appid, await pinnedToMissingTool());
         if (selectedAppidRef.current === appid) {
-          setCurrentTool(tool === activeGlobalTool ? USE_DEFAULT_COMPAT : tool || FOLLOW_STEAM_COMPAT);
+          setCurrentTool(tool && tool === pickerDefaultRef.current ? USE_DEFAULT_COMPAT : tool || FOLLOW_STEAM_COMPAT);
         }
         persistHandledGames();
       } catch (error) {
@@ -535,7 +536,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       setResolution("Default");
       if (selectedAppid && selectedAppidRef.current === selectedAppid) {
         const state = await resolveCompatState(selectedAppid);
-        if (selectedAppidRef.current === selectedAppid) setCurrentTool(compatSelection(state, activeGlobalTool));
+        if (selectedAppidRef.current === selectedAppid) setCurrentTool(compatSelection(state, pickerDefaultRef.current));
       }
     } catch (error) {
     } finally {
@@ -586,14 +587,14 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     selectableTools.set(currentTool, { id: currentTool, label: currentTool });
   }
   const perGameToolOptions = [
-    { data: USE_DEFAULT_COMPAT, label: t("common.useDefault") },
+    ...(game?.nonSteam ? [] : [{ data: USE_DEFAULT_COMPAT, label: t("common.useDefault") }]),
     { data: FOLLOW_STEAM_COMPAT, label: t("compatibility.followSteam") },
     ...Array.from(selectableTools.values()).map((tool) => ({ data: tool.id, label: tool.label })),
   ];
   const onSelectPerGameTool = async (choice: any) => {
     if (!game?.appid) return;
     const selection = String(choice);
-    if (selection === USE_DEFAULT_COMPAT && !activeGlobalTool) return;
+    if (selection === USE_DEFAULT_COMPAT && (game.nonSteam || !activeGlobalTool)) return;
     const target = selection === USE_DEFAULT_COMPAT
       ? activeGlobalTool
       : selection === FOLLOW_STEAM_COMPAT

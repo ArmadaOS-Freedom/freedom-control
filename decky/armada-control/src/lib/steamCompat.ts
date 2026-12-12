@@ -443,8 +443,9 @@ export async function migrateWindowsCompatTool(
 export async function resetCompatToolToDefault(appid: string, pinnedAppids?: string[] | null): Promise<string> {
   const type = await resolveOverviewType(appid);
   if (type === STEAM_SHORTCUT_APP_TYPE) {
-    await specifyCompatTool(appid, "");
-    return "";
+    // Windows and Android shortcuts can depend on their existing Proton or Lepton pin.
+    const state = await resolveCompatState(appid);
+    return state && state.priority >= 250 ? state.tool : "";
   }
   if (!isManagedType(type)) return "";
   const tool = await effectiveWindowsCompatTool();
@@ -476,13 +477,6 @@ export async function resetAllGamePolicies(appids: string[], pinnedAppids?: stri
     while (next < appids.length) {
       const appid = appids[next++];
       const type = await resolveOverviewType(appid);
-      if (type === STEAM_SHORTCUT_APP_TYPE) {
-        try {
-          await specifyCompatTool(appid, "");
-        } catch (error) {
-        }
-        continue;
-      }
       if (!isManagedType(type)) continue;
       if (tool === FOLLOW_STEAM_COMPAT) {
         await repinToTool(appid, "");

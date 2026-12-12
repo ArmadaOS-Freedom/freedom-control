@@ -9,7 +9,7 @@ const compiled = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
 }).outputText;
 
-function setup(ready: Promise<boolean>) {
+function setup(ready: Promise<boolean>, legacyWebpack = false) {
   const requests: Array<number | undefined> = [];
   const body: { appid?: number } = {};
   const messageClass = {
@@ -24,20 +24,27 @@ function setup(ready: Promise<boolean>) {
       return { BSuccess: () => true, Body: () => ({ tools: [] }) };
     },
   };
-  const webpack = Object.assign(
-    () => ({ getStore: () => ({ GetDefaultTransport: () => transport }) }),
-    { m: { transport: () => "Multiple attempts to set a default WebUI transport" } },
-  );
+  const store = { GetDefaultTransport: () => transport, SetDefaultTransport: () => {} };
+  // Steam's minified accessor for the transport store, as in the Vite build: function Nt(){return Mt}
+  const getter = new Function("Mt", "return function Nt(){return Mt}")(store);
+  const throwing = new Function("return function Bt(){return Ct}")();
+  const sideEffects: string[] = [];
+  const nonTrivial = () => { sideEffects.push("called"); return store; };
+  const moduleExports = [nonTrivial, throwing, messageClass];
+  if (!legacyWebpack) moduleExports.push(getter);
+  const webpack = Object.assign(() => ({ getStore: () => store }), {
+    m: { transport: () => "Multiple attempts to set a default WebUI transport" },
+  });
   const exports: any = {};
   runInNewContext(compiled, {
     exports,
-    require: () => ({ findModuleExport: () => messageClass }),
+    require: () => ({ findModuleExport: (filter: (value: any) => boolean) => moduleExports.find(filter) }),
     window: {
       App: { WaitForServicesInitialized: () => ready },
-      webpackChunksteamui: { push: (chunk: any) => chunk[2](webpack) },
+      webpackChunksteamui: legacyWebpack ? { push: (chunk: any) => chunk[2](webpack) } : undefined,
     },
   });
-  return { requests, getTools: exports.getCompatManagerTools };
+  return { requests, sideEffects, getTools: exports.getCompatManagerTools };
 }
 
 test("does not send a compatibility request before Steam services initialize", async () => {
@@ -52,11 +59,14 @@ test("does not send a compatibility request before Steam services initialize", a
   assert.deepEqual(requests, [undefined]);
 });
 
-test("allows per-app requests once Steam services are initialized", async () => {
-  const { requests, getTools } = setup(Promise.resolve(true));
-  await getTools(391220);
-  assert.deepEqual(requests, [391220]);
-});
+for (const legacyWebpack of [false, true]) {
+  test(`discovers compat tools on ${legacyWebpack ? "webpack" : "Vite"} after Steam initialization`, async () => {
+    const { requests, sideEffects, getTools } = setup(Promise.resolve(true), legacyWebpack);
+    await getTools(391220);
+    assert.deepEqual(requests, [391220]);
+    assert.deepEqual(sideEffects, []);
+  });
+}
 
 test("does not send a request when Steam initialization fails", async () => {
   const error = new Error("Steam initialization failed");
