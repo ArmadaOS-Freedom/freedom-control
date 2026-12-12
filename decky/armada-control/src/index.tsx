@@ -1,5 +1,6 @@
 import { definePlugin } from "@decky/api";
 import { getCompatApplied, getInitialConfig, getInstalledGames, restoreHomePower, saveCompatApplied, suspendSwipeGestures, syncHomePower } from "./backend";
+import { registerGameSettingsShortcut } from "./lib/gameSettingsShortcut";
 import { Content } from "./Content";
 import {
   configureCompatPolicy,
@@ -40,6 +41,7 @@ function watchSideMenus(): () => void {
 }
 
 export default definePlugin(() => {
+  const unregisterGameSettingsShortcut = registerGameSettingsShortcut();
   // Reapply the saved Steam UI preference immediately; the compatibility sweep
   // below depends on installed games and must not delay or gate this.
   syncHomePower().catch((error) => {
@@ -151,6 +153,7 @@ export default definePlugin(() => {
       disposeFrameRateChoices();
       disposeSystemInfo();
       unregisterProfileLocalization();
+      unregisterGameSettingsShortcut();
       unregisterLowPowerDownloads();
       stopWatchingSideMenus();
       disposeTouchController();

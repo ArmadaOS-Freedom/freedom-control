@@ -1,6 +1,6 @@
 import { call } from "@decky/api";
 import type { ConfigPatch } from "./lib/configPatch";
-import type { CompatAppliedState, Config, CurvesState, DisplayOrientationSetting, DisplayOrientationState, ExtremeThermalBoostState, FanCurve, FanSettings, HomePowerState, InstalledGame, PowerConfig, PowerProfile, RgbConfig, Tweaks } from "./types";
+import type { CompatAppliedState, GameMaintenanceState, Config, CurvesState, DisplayOrientationSetting, DisplayOrientationState, ExtremeThermalBoostState, FanCurve, FanSettings, HomePowerState, InstalledGame, PowerConfig, PowerProfile, RgbConfig, Tweaks } from "./types";
 
 type InitialConfig = Pick<Config, "tweaks" | "installedGames" | "fexProfiles" | "turnipDrivers" | "envPresets" | "perf" |
   "cpuDeviceClass" | "deviceId" | "rgbSupported" | "fanSupported" | "protonDefaults"> & { tweaksDefaults: Tweaks };
@@ -20,6 +20,10 @@ export const getDeviceConfig = () => call<[], DeviceConfig>("get_device_config")
 export const getExperimentalConfig = () => call<[], ExperimentalConfig>("get_experimental_config");
 export const getAboutConfig = () => call<[], AboutConfig>("get_about_config");
 export const getInstalledGames = () => call<[], InstalledGame[]>("get_installed_games");
+export const getGameMaintenance = (appid: string) => call<[string], GameMaintenanceState>("get_game_maintenance", appid);
+export const clearShaderCache = (appid: string) => call<[string], GameMaintenanceState>("clear_shader_cache", appid);
+export const clearFexCache = (appid: string) => call<[string], GameMaintenanceState>("clear_fex_cache", appid);
+export const deleteGamePrefix = (appid: string) => call<[string], GameMaintenanceState>("delete_game_prefix", appid);
 export const getCompatMappedAppids = (tool: string) => call<[string], string[]>("get_compat_mapped_appids", tool);
 export const savePowerConfig = (data: PowerConfig) => call<[PowerConfig], Config>("save_power_config", data);
 export const saveTweaks = (data: Tweaks) => call<[Tweaks], Config>("save_tweaks", data);
