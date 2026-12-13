@@ -289,12 +289,8 @@ class HomePower:
         return Path(base) / SETTINGS_FILE
 
     def _read_preference(self, path):
-        # A genuinely absent preference file means the user never turned this
-        # off, so the default is on; anything unreadable is a safe "off".
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return True
         except (OSError, ValueError):
             return False
         return isinstance(data, dict) and data.get("enabled") is True

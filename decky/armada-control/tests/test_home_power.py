@@ -110,15 +110,12 @@ class HomePowerTest(unittest.TestCase):
 
 
 class DefaultStateTests(HomePowerTest):
-    def test_default_on_is_read_only(self):
+    def test_default_off_is_read_only(self):
         power = self.build()
+        expected = {"enabled": False, "supported": True, "active": False, "reason": "off"}
 
-        state = power.get_state()
-
-        self.assertEqual(
-            state,
-            {"enabled": True, "supported": True, "active": False, "reason": "not-requested"},
-        )
+        self.assertEqual(power.get_state(), expected)
+        self.assertEqual(power.sync(), expected)
         self.assertEqual(self.x.mutations(), [])
         self.assertFalse(self.settings_path().exists())
 
