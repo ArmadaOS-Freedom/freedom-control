@@ -20,6 +20,8 @@
     "@types/react-dom": "19.2.3",
     "@types/webpack": "5.28.5",
     "rollup": "4.62.0",
+    "react": "19.1.1",
+    "react-test-renderer": "19.1.1",
     "shx": "0.4.0",
     "typescript": "6.0.3"
   }

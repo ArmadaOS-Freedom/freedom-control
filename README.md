@@ -89,6 +89,10 @@ The **TF** icon tab turns the Linux reserve partition of a TF card into an Armad
 
 Runtime requirements on the device: `systemd`; `util-linux` (`sfdisk`, `lsblk`, `findmnt`); `gdisk`/`sgdisk`; `e2fsprogs` (`mkfs.ext4`); `udev`; and `/usr/lib/hwsupport/steamos-automount.sh`.
 
+## Custom game resolution
+
+In **Game Settings**, open **Edit Default Settings** or a game profile, then choose **Game Resolution → Custom**. Enter **width × height** in pixels and select **Save**. Both dimensions must be whole numbers from 1 to 16384. The setting takes effect the next time the game starts; the display output resolution stays the same. Existing presets, Default and Native remain available.
+
 ## Development
 
 Use Node.js 22.23.3 or Node.js 24 for development. From the repository root:

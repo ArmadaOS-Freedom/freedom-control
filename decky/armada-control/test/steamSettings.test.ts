@@ -99,7 +99,7 @@ test("manual Native during lag succeeds and expires fallback", async () => {
 });
 
 test("explicit presets preserved", async () => {
-  for (const preset of ["960x540", "1920x1080", "2560x1440"]) {
+  for (const preset of ["960x540", "1920x1080", "2560x1440", "960x432"]) {
     const store = new Map<string, string>([[KEY, preset]]);
     install({ store });
     assert.equal(await initializeGlobalResolution(), preset);

@@ -89,6 +89,10 @@ Freedom Control 是面向既有 ArmadaOS 或 ArmadaOS Freedom 安装的插件，
 
 设备端运行要求：`systemd`；`util-linux`（`sfdisk`、`lsblk`、`findmnt`）；`gdisk`/`sgdisk`；`e2fsprogs`（`mkfs.ext4`）；`udev`；以及 `/usr/lib/hwsupport/steamos-automount.sh`。
 
+## 自定义游戏分辨率
+
+在**游戏设置**中打开**编辑默认设置**或某个游戏的设置，选择**游戏分辨率 → 自定义**，输入像素单位的**宽 × 高**后点击**保存**。宽、高均须为 1–16384 之间的整数，下次启动游戏时生效；屏幕输出分辨率保持原样。原有预设、“默认”和“原生”选项仍可使用。
+
 ## 开发
 
 开发环境使用 Node.js 22.23.3 或 Node.js 24。在仓库根目录执行：

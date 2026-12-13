@@ -10,6 +10,21 @@ export const resolutionOptions = [
   { data: "960x540", label: "960x540" },
 ];
 
+export const MAX_GAME_RESOLUTION_DIMENSION = 16384;
+
+export function customGameResolution(width: string, height: string): string | null {
+  const parts = [width.trim(), height.trim()];
+  if (!parts.every((part) => /^\d+$/.test(part))) return null;
+  const dimensions = parts.map(Number);
+  if (!dimensions.every((part) => Number.isSafeInteger(part) && part > 0 && part <= MAX_GAME_RESOLUTION_DIMENSION)) return null;
+  return dimensions.join("x");
+}
+
+export function gameResolutionDimensions(value: string): [string, string] {
+  const match = /^(\d+)x(\d+)$/.exec(value);
+  return match ? [match[1], match[2]] : ["", ""];
+}
+
 let pendingFallback: { store: unknown; staleValue: string | undefined } | null = null;
 
 function resolveCached(raw: unknown): string {
