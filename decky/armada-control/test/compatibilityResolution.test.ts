@@ -52,6 +52,7 @@ async function setup(options: {
     "../components/ArmadaModalRoot": { ArmadaModalRoot: "ArmadaModalRoot" },
     "../components/SteamNavigation": { SteamNavigation: "SteamNavigation" },
     "../components/GameResolutionEdit": { GameResolutionEdit },
+    "../components/GameMaintenance": { GameMaintenanceButton: () => null },
     "../i18n": i18n,
     "../lib/envPresets": { findPreset: () => undefined, localized: (value: any) => value, resolveEnvValues: () => ({}) },
     "../lib/steamSettings": settings,
