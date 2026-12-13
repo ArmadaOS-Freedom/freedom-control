@@ -22,6 +22,7 @@ FF_RUMBLE = 0x50
 
 DEVICE_NAME = "aw86927-haptics"
 SIDE_ADDRESSES = {"5a": "right", "5b": "left"}
+ELDEN_SIDE_ADDRESSES = {"5a": "left", "5b": "right"}
 SIDES = ("left", "right")
 
 EFFECT_LENGTH_MS = 16
@@ -39,6 +40,34 @@ UNAVAILABLE_DETAIL = "机身振动暂不可用"
 
 _EPSILON = 1e-9
 _ADDRESS_PATTERN = re.compile(r"(?:^|[/-])0*(5[ab])(?:$|[/-])", re.IGNORECASE)
+
+
+def is_elden():
+    try:
+        with open("/proc/device-tree/compatible", "rb") as device_tree:
+            return b"lenovo,elden" in device_tree.read().split(b"\0")
+    except OSError:
+        return False
+
+
+def motor_side(path, realpath, addresses):
+    basename = posixpath.basename(path)
+    sysfs = "/sys/class/input/%s/device" % (basename,)
+    try:
+        resolved = realpath(sysfs)
+    except Exception:
+        return None
+    if not isinstance(resolved, str) or not resolved:
+        return None
+
+    normalized = "/" + resolved.replace("\\", "/").strip("/") + "/"
+    if "/devices/virtual/" in normalized:
+        return None
+
+    matches = _ADDRESS_PATTERN.findall(normalized)
+    if not matches:
+        return None
+    return addresses.get(matches[-1].lower())
 
 
 def _default_list_devices():
@@ -175,6 +204,7 @@ class Haptics:
         self._device_factory = device_factory or _default_device_factory
         self._list_devices = list_devices or _default_list_devices
         self._realpath = realpath or os.path.realpath
+        self._side_addresses = ELDEN_SIDE_ADDRESSES if is_elden() else SIDE_ADDRESSES
 
         self._nodes = {}
         self._pad = {}
@@ -360,23 +390,7 @@ class Haptics:
                     _safe_close(device)
 
     def _side_for(self, path):
-        basename = posixpath.basename(path)
-        sysfs = "/sys/class/input/%s/device" % (basename,)
-        try:
-            resolved = self._realpath(sysfs)
-        except Exception:
-            return None
-        if not isinstance(resolved, str) or not resolved:
-            return None
-
-        normalized = "/" + resolved.replace("\\", "/").strip("/") + "/"
-        if "/devices/virtual/" in normalized:
-            return None
-
-        matches = _ADDRESS_PATTERN.findall(normalized)
-        if not matches:
-            return None
-        return SIDE_ADDRESSES.get(matches[-1].lower())
+        return motor_side(path, self._realpath, self._side_addresses)
 
     # -- playback --------------------------------------------------------------
 
