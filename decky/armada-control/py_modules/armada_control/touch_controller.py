@@ -61,6 +61,7 @@ OPTION_KEYS = frozenset(
         "edge_swipes",
         "haptics_enabled",
         "haptics_strength",
+        "auto_hide_with_controller",
         "dpad_mode",
         "button_color",
         "right_stick_fullscreen",
@@ -346,6 +347,7 @@ class TouchController:
             or settings.get("haptics_strength", 0) <= 0
             or not self._child_running()
             or self._status.get("haptics_available") is not True
+            or self._status.get("auto_hide_active") is True
         ):
             return {"queued": False}
 
@@ -1163,6 +1165,9 @@ class TouchController:
         haptics_available = value.get("haptics_available")
         if isinstance(haptics_available, bool):
             status["haptics_available"] = haptics_available
+        auto_hide_active = value.get("auto_hide_active")
+        if isinstance(auto_hide_active, bool):
+            status["auto_hide_active"] = auto_hide_active
         haptics_detail = value.get("haptics_detail")
         if isinstance(haptics_detail, str):
             status["haptics_detail"] = haptics_detail

@@ -42,6 +42,7 @@ export interface Settings {
   edge_swipes: boolean;
   haptics_enabled: boolean;
   haptics_strength: number;
+  auto_hide_with_controller?: boolean;
   active_preset_id: string;
   custom_presets: CustomPreset[];
   layout: Control[];
@@ -59,6 +60,7 @@ export interface OptionsPatch {
   edge_swipes?: boolean;
   haptics_enabled?: boolean;
   haptics_strength?: number;
+  auto_hide_with_controller?: boolean;
   dpad_mode?: DpadMode;
   button_color?: ButtonColor;
   right_stick_fullscreen?: boolean;
@@ -76,6 +78,7 @@ export interface Status {
   haptics_detail?: string;
   /** Undefined while the daemon is unavailable or still starting. */
   controls_visible?: boolean;
+  auto_hide_active?: boolean;
 }
 
 export interface State {

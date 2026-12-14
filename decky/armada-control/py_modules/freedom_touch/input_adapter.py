@@ -7,8 +7,10 @@ any machine.
 """
 
 import math
+import re
 import threading
 import xml.etree.ElementTree as _ElementTree
+from pathlib import Path
 
 # Mirrors runtime_policy.COMPOSITE_IFACE.  Kept local so importing this module
 # does not depend on how the plugin package root is placed on sys.path.
@@ -80,6 +82,41 @@ _STICK_AXES = {"lx": ABS_X, "ly": ABS_Y, "rx": ABS_RX, "ry": ABS_RY}
 _DPAD_AXES = {"dx": ABS_HAT0X, "dy": ABS_HAT0Y}
 
 _STICK_MAX = 32767
+_BLUETOOTH_HID_ADDRESS = re.compile(
+    rb"^HID_UNIQ=(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$", re.I | re.M
+)
+
+
+def physical_gamepad_connected(sys_root=Path("/sys"), udev_data=Path("/run/udev/data")):
+    """Check for a physical joystick using sysfs and udev's input classification."""
+
+    virtual_root = sys_root / "devices/virtual"
+    for event in (sys_root / "class/input").glob("event*"):
+        try:
+            device = event.resolve(strict=True)
+            if device.is_relative_to(virtual_root):
+                # BlueZ creates UHID nodes for real Bluetooth controllers.
+                # Require their Bluetooth bus ID and remote address so Steam
+                # Input, InputPlumber targets and our own uinput source are ignored.
+                parts = device.relative_to(virtual_root).parts
+                if (
+                    len(parts) < 3
+                    or parts[:2] != ("misc", "uhid")
+                    or not parts[2].startswith("0005:")
+                ):
+                    continue
+                hid_uevent = virtual_root.joinpath(*parts[:3], "uevent")
+                if not _BLUETOOTH_HID_ADDRESS.search(hid_uevent.read_bytes()):
+                    continue
+
+            devnum = (device / "dev").read_text(encoding="ascii").strip()
+            properties = (udev_data / ("c" + devnum)).read_bytes().splitlines()
+            if b"E:ID_INPUT_JOYSTICK=1" in properties:
+                return True
+        except OSError:
+            # Sysfs and the udev database can change during a scan.
+            continue
+    return False
 
 
 def _clamp(value, low, high):

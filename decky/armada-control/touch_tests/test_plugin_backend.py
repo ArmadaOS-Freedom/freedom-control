@@ -439,6 +439,19 @@ def test_haptics_option_roundtrips_and_persists(plugin, tmp_path):
     assert persisted["haptics_enabled"] is False
 
 
+def test_auto_hide_option_roundtrips_and_persists(plugin):
+    async def scenario():
+        await _start(plugin)
+        state = await plugin.update_options({"auto_hide_with_controller": True})
+        assert state["settings"]["auto_hide_with_controller"] is True
+        reloaded = _new_plugin()
+        await _start(reloaded)
+        restored = await reloaded.get_state()
+        assert restored["settings"]["auto_hide_with_controller"] is True
+
+    asyncio.run(scenario())
+
+
 def test_haptics_strength_roundtrips_and_persists(plugin, tmp_path):
     async def scenario():
         await _start(plugin)
@@ -539,6 +552,11 @@ def test_preview_haptics_is_gated_without_sending(plugin):
 
         child = _preview_ready(plugin)
         plugin._status["haptics_available"] = False
+        assert await plugin.preview_haptics() == {"queued": False}
+        assert child.stdin.data == b""
+
+        child = _preview_ready(plugin)
+        plugin._status["auto_hide_active"] = True
         assert await plugin.preview_haptics() == {"queued": False}
         assert child.stdin.data == b""
 
@@ -1234,6 +1252,7 @@ def test_parse_status_drops_invalid_optional_fields():
             "haptics_available": 1,
             "haptics_detail": 5,
             "controls_visible": 1,
+            "auto_hide_active": "true",
         }
     )
 
@@ -1253,11 +1272,13 @@ def test_parse_status_preserves_haptics_fields():
             "capturing": False,
             "haptics_available": False,
             "haptics_detail": "机身振动暂不可用",
+            "auto_hide_active": True,
         }
     )
 
     assert status["haptics_available"] is False
     assert status["haptics_detail"] == "机身振动暂不可用"
+    assert status["auto_hide_active"] is True
 
 
 def test_child_environment_drops_inherited_pythonhome(plugin, monkeypatch):
