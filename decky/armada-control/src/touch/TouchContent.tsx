@@ -333,6 +333,7 @@ export function TouchContent({ locale }: { locale: Language }) {
       !current.settings.enabled ||
       !current.settings.haptics_enabled ||
       (current.settings.haptics_strength ?? 0) <= 0 ||
+      current.status.auto_hide_active === true ||
       current.status.haptics_available !== true
     ) {
       return;
@@ -405,11 +406,13 @@ export function TouchContent({ locale }: { locale: Language }) {
       }`
     : null;
   const hapticsStrength = state?.settings.haptics_strength ?? 25;
+  const autoHideActive = state?.status.auto_hide_active === true;
   const previewDisabled =
     !state ||
     !state.settings.enabled ||
     !state.settings.haptics_enabled ||
     hapticsStrength <= 0 ||
+    autoHideActive ||
     state.status.haptics_available !== true ||
     busy ||
     previewing;
@@ -436,14 +439,27 @@ export function TouchContent({ locale }: { locale: Language }) {
             <PanelSectionRow>
               <ToggleField
                 label={text("common.show")}
-                description={text("common.showDescription")}
-                checked={state.status.controls_visible !== false}
+                description={text(
+                  autoHideActive ? "common.autoHideActive" : "common.showDescription",
+                )}
+                checked={!autoHideActive && state.status.controls_visible !== false}
                 disabled={
                   !state.settings.enabled ||
                   state.status.controls_visible === undefined ||
+                  autoHideActive ||
                   busy
                 }
                 onChange={(value) => toggleControlsVisible(value)}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <ToggleField
+                label={text("common.autoHideWithController")}
+                description={text("common.autoHideDescription")}
+                checked={state.settings.auto_hide_with_controller ?? false}
+                onChange={(value) =>
+                  changeOptions({ auto_hide_with_controller: value })
+                }
               />
             </PanelSectionRow>
             <PanelSectionRow>

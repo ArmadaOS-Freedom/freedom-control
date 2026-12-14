@@ -4,6 +4,7 @@ import os
 import sys
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 _ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
@@ -13,7 +14,63 @@ _PLUGIN = _ROOT
 sys.path.insert(0, _PLUGIN)
 sys.path.insert(0, os.path.join(_PLUGIN, "py_modules"))
 
-from freedom_touch.input_adapter import InputSink, create_source
+from freedom_touch.input_adapter import (
+    InputSink,
+    create_source,
+    physical_gamepad_connected,
+)
+
+
+class PhysicalGamepadTests(unittest.TestCase):
+    def test_detects_physical_gamepads_until_last_disconnect(self):
+        sys_root = Path("/sys")
+        udev_data = Path("/run/udev/data")
+        nodes = {}
+        files = {}
+
+        def add_event(device, joystick=True):
+            index = len(nodes)
+            event = sys_root / "class/input" / f"event{index}"
+            target = device / "input" / f"input{index}" / event.name
+            nodes[event] = target
+            files[target / "dev"] = f"13:{index}\n".encode()
+            files[udev_data / f"c13:{index}"] = (
+                b"E:ID_INPUT_JOYSTICK=1\n" if joystick else b""
+            )
+            return event
+
+        def read_bytes(path):
+            if path not in files:
+                raise FileNotFoundError(path)
+            return files[path]
+
+        def read_text(path, encoding):
+            return read_bytes(path).decode(encoding)
+
+        devices = sys_root / "devices"
+        uhid = devices / "virtual/misc/uhid"
+        add_event(devices / "virtual")  # uinput source or Steam Input
+        add_event(uhid / "0003:28DE:12F0.0001")  # InputPlumber target
+        add_event(devices / "platform/touchscreen", joystick=False)
+        add_event(uhid / "0005:054C:0CE6.0002")  # No remote address
+        with (
+            mock.patch.object(Path, "glob", return_value=nodes.keys()),
+            mock.patch.object(
+                Path, "resolve", autospec=True, side_effect=lambda path, **_: nodes[path],
+            ),
+            mock.patch.object(Path, "read_bytes", autospec=True, side_effect=read_bytes),
+            mock.patch.object(Path, "read_text", autospec=True, side_effect=read_text),
+        ):
+            self.assertFalse(physical_gamepad_connected(sys_root, udev_data))
+            usb = add_event(devices / "platform/usb1/1-1")
+            self.assertTrue(physical_gamepad_connected(sys_root, udev_data))
+            bluetooth_hid = uhid / "0005:045E:0B13.0003"
+            bluetooth = add_event(bluetooth_hid)
+            files[bluetooth_hid / "uevent"] = b"HID_UNIQ=02:00:00:00:00:01\n"
+            del nodes[usb]
+            self.assertTrue(physical_gamepad_connected(sys_root, udev_data))
+            del nodes[bluetooth]
+            self.assertFalse(physical_gamepad_connected(sys_root, udev_data))
 
 
 class FakeDevice:
