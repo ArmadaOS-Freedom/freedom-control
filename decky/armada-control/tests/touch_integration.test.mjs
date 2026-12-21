@@ -92,6 +92,8 @@ assert.deepEqual(await touchApi.resetLayout(), state);
 assert.deepEqual(await touchApi.sendHeartbeat("42"), state);
 assert.deepEqual(await touchApi.sendHeartbeat(null), state);
 assert.deepEqual(await touchApi.previewHaptics(), state);
+assert.deepEqual(await touchApi.previewHaptics("left"), state);
+assert.deepEqual(await touchApi.stopHaptics(), state);
 assert.deepEqual(await touchApi.setControlsVisible(false), state);
 
 // Argument order is forwarded verbatim and no legacy unprefixed name survives.
@@ -106,7 +108,9 @@ assert.deepEqual(globalThis.__touchCalls, [
   ["reset_touch_layout"],
   ["touch_heartbeat", "42"],
   ["touch_heartbeat", null],
-  ["preview_touch_haptics"],
+  ["preview_touch_haptics", "both"],
+  ["preview_touch_haptics", "left"],
+  ["stop_touch_haptics"],
   ["set_touch_controls_visible", false],
 ]);
 
@@ -696,6 +700,7 @@ const pageApiStub = `export {
   selectPreset,
   sendHeartbeat,
   setControlsVisible,
+  stopHaptics,
   updateOptions,
 } from "${pageTouchApiUrl}";`;
 
@@ -775,6 +780,8 @@ const pageCalls = {
   saves: [],
   deletePresets: [],
   previews: 0,
+  previewSides: [],
+  stops: 0,
   visible: [],
   heartbeats: [],
   navigations: [],
@@ -840,9 +847,14 @@ const pageHandlers = {
     pageCalls.heartbeats.push(appid);
     return Promise.resolve({});
   },
-  preview_touch_haptics: () => {
+  preview_touch_haptics: (side) => {
     pageCalls.previews += 1;
-    return Promise.resolve({ queued: true });
+    pageCalls.previewSides.push(side);
+    return Promise.resolve({ queued: true, sides: side === "both" ? ["left", "right"] : [side], mode: "direct" });
+  },
+  stop_touch_haptics: () => {
+    pageCalls.stops += 1;
+    return Promise.resolve({ stopped: true, mode: "direct" });
   },
 };
 
@@ -943,6 +955,8 @@ const resetPageFixtures = () => {
   globalThis.__touchPage.modals.length = 0;
   pageCalls.fetches = 0;
   pageCalls.previews = 0;
+  pageCalls.previewSides.length = 0;
+  pageCalls.stops = 0;
   pageCalls.heartbeats.length = 0;
   pageCalls.navigations.length = 0;
   globalThis.__touchPage.backNavigations = 0;
@@ -1088,7 +1102,10 @@ for (const key of [
 }
 const pageText = propStrings(page.tree);
 assert.ok(pageText.includes(touch("en", "common.captureHint")));
-assert.ok(pageButton(page.tree, touch("en", "common.preview")), "the haptics preview button is present");
+assert.ok(pageButton(page.tree, touch("en", "common.previewLeft")), "the left haptics preview button is present");
+assert.ok(pageButton(page.tree, touch("en", "common.previewRight")), "the right haptics preview button is present");
+assert.ok(pageButton(page.tree, touch("en", "common.previewBoth")), "the both-side haptics preview button is present");
+assert.ok(pageButton(page.tree, touch("en", "common.previewStop")), "the haptics stop button is present");
 assert.ok(
   !pageText.some((value) => /edge swipe|swipe gestures|手势|侧滑/i.test(value)),
   "the page offers no duplicate edge-swipe preference",
@@ -1106,10 +1123,14 @@ assert.ok(pageText.includes(touch("en", "status.state", { value: "capturing" }))
 assert.ok(pageText.includes(touch("en", "status.capture", { value: touch("en", "status.yes") })));
 assert.ok(pageText.includes(touch("en", "status.haptics", { value: touch("en", "status.available") })));
 
-// Haptics preview reaches the backend.
-pageButton(page.tree, touch("en", "common.preview")).props.onClick();
+// Haptics preview reaches the backend with the exact requested side.
+pageButton(page.tree, touch("en", "common.previewLeft")).props.onClick();
 await settle();
 assert.equal(pageCalls.previews, 1);
+assert.deepEqual(pageCalls.previewSides, ["left"]);
+pageButton(page.tree, touch("en", "common.previewStop")).props.onClick();
+await settle();
+assert.equal(pageCalls.stops, 1);
 
 // A toggle writes one patch and stays optimistic while the write is in flight.
 pageToggle(page.tree, touch("en", "common.enable")).props.onChange(false);

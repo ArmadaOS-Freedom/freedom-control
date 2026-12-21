@@ -18,8 +18,10 @@ import {
   selectPreset,
   sendHeartbeat,
   setControlsVisible,
+  stopHaptics,
   updateOptions,
 } from "./api";
+import type { HapticSide } from "./api";
 import { beginLayoutEditing } from "./editor-state";
 import type { Language, TranslationKey } from "./i18n";
 import { TOUCH_LAYOUT_ROUTE } from "./route";
@@ -141,9 +143,11 @@ export function TouchContent({ locale }: { locale: Language }) {
 
   const [state, setState] = useState<PluginState | null>(null);
   const [busy, setBusy] = useState(false);
-  const [previewing, setPreviewing] = useState(false);
+  const [previewingSide, setPreviewingSide] = useState<HapticSide | null>(null);
+  const [previewResult, setPreviewResult] = useState<string | null>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const previewing = previewingSide !== null;
 
   const stateRef = useRef<PluginState | null>(null);
   const confirmedRef = useRef<PluginState | null>(null);
@@ -324,33 +328,67 @@ export function TouchContent({ locale }: { locale: Language }) {
     );
   };
 
-  const tryHaptics = async () => {
+  const tryHaptics = async (side: HapticSide) => {
     const current = stateRef.current;
     if (
       !current ||
       busyRef.current ||
       previewingRef.current ||
-      !current.settings.enabled ||
       !current.settings.haptics_enabled ||
-      (current.settings.haptics_strength ?? 0) <= 0 ||
-      current.status.haptics_available !== true
+      (current.settings.haptics_strength ?? 0) <= 0
     ) {
       return;
     }
 
     previewingRef.current = true;
-    setPreviewing(true);
+    setPreviewingSide(side);
+    setPreviewResult(null);
     setActionError(null);
     try {
-      const result = await previewHaptics();
+      const result = await previewHaptics(side);
       if (!result.queued) {
         setActionError(text("error.hapticsBusy"));
+      } else {
+        const sides = result.sides ?? (side === "both" ? ["left", "right"] : [side]);
+        const names = sides
+          .map((sent) =>
+            text(
+              sent === "left"
+                ? "common.left"
+                : sent === "right"
+                  ? "common.right"
+                  : "common.both",
+            ),
+          )
+          .join(" + ");
+        setPreviewResult(
+          text(
+            result.mode === "direct"
+              ? "common.previewSentDirect"
+              : "common.previewSentDaemon",
+            { side: names },
+          ),
+        );
       }
     } catch (error) {
       setActionError(text("error.haptics", { error: describeError(error) }));
     } finally {
       previewingRef.current = false;
-      setPreviewing(false);
+      setPreviewingSide(null);
+    }
+  };
+
+  const stopPreview = async () => {
+    setActionError(null);
+    try {
+      const result = await stopHaptics();
+      if (result.stopped) {
+        setPreviewResult(text("common.previewStopped"));
+      } else {
+        setActionError(text("error.hapticsStop"));
+      }
+    } catch (error) {
+      setActionError(text("error.haptics", { error: describeError(error) }));
     }
   };
 
@@ -407,10 +445,8 @@ export function TouchContent({ locale }: { locale: Language }) {
   const hapticsStrength = state?.settings.haptics_strength ?? 25;
   const previewDisabled =
     !state ||
-    !state.settings.enabled ||
     !state.settings.haptics_enabled ||
     hapticsStrength <= 0 ||
-    state.status.haptics_available !== true ||
     busy ||
     previewing;
 
@@ -482,27 +518,55 @@ export function TouchContent({ locale }: { locale: Language }) {
               />
             </PanelSectionRow>
             <PanelSectionRow>
+              <div style={hintStyle}>{text("common.previewDescription")}</div>
+            </PanelSectionRow>
+            {(["left", "right", "both"] as const).map((side) => (
+              <PanelSectionRow key={side}>
+                <div className="touch-page-row">
+                  <ButtonItem
+                    layout="below"
+                    childrenContainerWidth="max"
+                    disabled={previewDisabled}
+                    onClick={() => void tryHaptics(side)}
+                  >
+                    <span
+                      style={{
+                        fontSize: 14,
+                        fontWeight: 600,
+                        opacity: previewDisabled ? 0.55 : 1,
+                      }}
+                    >
+                      {previewingSide === side
+                        ? text("common.previewing")
+                        : text(
+                            side === "left"
+                              ? "common.previewLeft"
+                              : side === "right"
+                                ? "common.previewRight"
+                                : "common.previewBoth",
+                          )}
+                    </span>
+                  </ButtonItem>
+                </div>
+              </PanelSectionRow>
+            ))}
+            <PanelSectionRow>
               <div className="touch-page-row">
                 <ButtonItem
                   layout="below"
                   childrenContainerWidth="max"
-                  disabled={previewDisabled}
-                  onClick={() => void tryHaptics()}
+                  disabled={!state || busy}
+                  onClick={() => void stopPreview()}
                 >
-                  <span
-                    style={{
-                      fontSize: 14,
-                      fontWeight: 600,
-                      opacity: previewDisabled ? 0.55 : 1,
-                    }}
-                  >
-                    {previewing
-                      ? text("common.previewing")
-                      : text("common.preview")}
-                  </span>
+                  {text("common.previewStop")}
                 </ButtonItem>
               </div>
             </PanelSectionRow>
+            {previewResult ? (
+              <PanelSectionRow>
+                <div role="status" style={hintStyle}>{previewResult}</div>
+              </PanelSectionRow>
+            ) : null}
             {state.settings.enabled &&
             state.status.haptics_available === false ? (
               <PanelSectionRow>

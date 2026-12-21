@@ -1,7 +1,7 @@
 """Native tablet haptics for the Freedom touch controller.
 
-The TB323FU exposes two AW86937 drivers on I2C addresses 0x5a (right) and
-0x5b (left).  The kernel input nodes are named ``aw86927-haptics`` and accept
+The TB323FU exposes two AW86937 drivers on I2C addresses 0x5a (left) and
+0x5b (right).  The kernel input nodes are named ``aw86927-haptics`` and accept
 FF_RUMBLE effects even though the module identifies the chip as a 9370.
 
 This adapter is deliberately independent of the controller path: it only
@@ -21,7 +21,7 @@ EV_FF = 21
 FF_RUMBLE = 0x50
 
 DEVICE_NAME = "aw86927-haptics"
-SIDE_ADDRESSES = {"5a": "right", "5b": "left"}
+SIDE_ADDRESSES = {"5a": "left", "5b": "right"}
 ELDEN_SIDE_ADDRESSES = {"5a": "left", "5b": "right"}
 SIDES = ("left", "right")
 
@@ -250,9 +250,13 @@ class Haptics:
         self._invalidate_effects()
         return True
 
-    def preview(self, now):
-        """Play one tick on both physical sides, outside the input stream."""
+    def preview(self, now, side=None):
+        """Play one tick on the selected physical side(s), outside the input stream."""
 
+        if side is None:
+            side = "both"
+        if side not in ("left", "right", "both"):
+            raise ValueError("unknown haptics side")
         if not self._enabled or self._strength <= 0:
             return
         try:
@@ -262,8 +266,8 @@ class Haptics:
         if not math.isfinite(now):
             return
         pulsed = set()
-        self._pulse("left", now, pulsed)
-        self._pulse("right", now, pulsed)
+        for selected in SIDES if side == "both" else (side,):
+            self._pulse(selected, now, pulsed)
 
     def refresh(self, now=None):
         """Rediscover the two physical nodes; the only retry path."""

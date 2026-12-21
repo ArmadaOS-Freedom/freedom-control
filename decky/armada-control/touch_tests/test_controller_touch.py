@@ -299,6 +299,8 @@ class TouchRpcTests(unittest.TestCase):
             ("touch_heartbeat", (), ("heartbeat", (None,)), (None,)),
             ("touch_heartbeat", ("12345",), ("heartbeat", ("12345",)), ("12345",)),
             ("preview_touch_haptics", (), ("preview_haptics", ()), ()),
+            ("preview_touch_haptics", ("left",), ("preview_haptics", ("left",)), ("left",)),
+            ("stop_touch_haptics", (), ("stop_haptics", ()), ()),
             ("set_touch_controls_visible", (False,),
              ("set_controls_visible", (False,)), (False,)),
         )

@@ -327,8 +327,13 @@ class Plugin:
     async def touch_heartbeat(self, appid=None):
         return await self._touch.heartbeat(appid)
 
-    async def preview_touch_haptics(self):
-        return await self._touch.preview_haptics()
+    async def preview_touch_haptics(self, side=None):
+        if side is None:
+            return await self._touch.preview_haptics()
+        return await self._touch.preview_haptics(side)
+
+    async def stop_touch_haptics(self):
+        return await self._touch.stop_haptics()
 
     async def set_touch_controls_visible(self, visible):
         return await self._touch.set_controls_visible(visible)
