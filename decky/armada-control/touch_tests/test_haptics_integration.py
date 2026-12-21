@@ -350,6 +350,30 @@ class DaemonHapticsTests(unittest.TestCase):
         self.assertEqual(harness.sink.neutralized, neutralized)
         self.assertEqual(harness.touch.events, [])
 
+    def test_preview_message_forwards_one_side(self):
+        harness = Harness()
+        harness.activate()
+        harness.haptics.previews.clear()
+        harness.haptics.preview_sides.clear()
+
+        harness.daemon.handle_message({"type": "preview_haptics", "side": "left"})
+        self.assertEqual(harness.haptics.previews, [harness.now])
+        self.assertEqual(harness.haptics.preview_sides, ["left"])
+
+        harness.haptics.previews.clear()
+        harness.haptics.preview_sides.clear()
+        harness.daemon.handle_message({"type": "preview_haptics", "side": "invalid"})
+        self.assertEqual(harness.haptics.previews, [])
+        self.assertEqual(harness.haptics.preview_sides, [])
+
+    def test_stop_message_stops_owned_effects(self):
+        harness = Harness()
+        harness.activate()
+        before = harness.haptics.stops
+
+        harness.daemon.handle_message({"type": "stop_haptics"})
+        self.assertEqual(harness.haptics.stops, before + 1)
+
     def test_preview_is_bounded_to_150ms(self):
         harness = Harness()
         harness.activate()

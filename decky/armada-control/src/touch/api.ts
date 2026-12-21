@@ -36,8 +36,22 @@ const resetLayoutCall = callable<[], State>("reset_touch_layout");
 const heartbeatCall = callable<[appid: string | null], Status>(
   "touch_heartbeat",
 );
-const previewHapticsCall = callable<[], { queued: boolean }>(
+export type HapticSide = "left" | "right" | "both";
+export interface HapticPreviewResult {
+  queued: boolean;
+  sides?: HapticSide[];
+  mode?: "daemon" | "direct";
+}
+export interface HapticStopResult {
+  stopped: boolean;
+  mode?: "daemon" | "direct";
+}
+
+const previewHapticsCall = callable<[side: HapticSide], HapticPreviewResult>(
   "preview_touch_haptics",
+);
+const stopHapticsCall = callable<[], HapticStopResult>(
+  "stop_touch_haptics",
 );
 const setControlsVisibleCall = callable<[visible: boolean], State>(
   "set_touch_controls_visible",
@@ -167,8 +181,12 @@ export const resetLayout = (): Promise<State> =>
 export const sendHeartbeat = (appid: string | null): Promise<Status> =>
   heartbeatCall(appid);
 
-export const previewHaptics = (): Promise<{ queued: boolean }> =>
-  previewHapticsCall();
+export const previewHaptics = (
+  side: HapticSide = "both",
+): Promise<HapticPreviewResult> => previewHapticsCall(side);
+
+export const stopHaptics = (): Promise<HapticStopResult> =>
+  stopHapticsCall();
 
 /**
  * Show or hide the overlay controls. The backend applies this when the daemon

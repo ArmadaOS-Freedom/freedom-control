@@ -463,7 +463,11 @@ class Daemon:
             return
 
         if kind == "preview_haptics":
-            self._preview_haptics(self._now())
+            self._preview_haptics(self._now(), message.get("side"))
+            return
+
+        if kind == "stop_haptics":
+            self._stop_haptics()
             return
 
         if kind == "stop":
@@ -632,8 +636,14 @@ class Daemon:
         except Exception as exc:
             self._log("haptics stop failed: %s" % (exc,))
 
-    def _preview_haptics(self, now):
-        """Play one direct tick on both sides, outside the input path."""
+    def _preview_haptics(self, now, side=None):
+        """Play one direct tick on the selected side(s), outside the input path."""
+
+        if side is None:
+            side = "both"
+        if side not in ("left", "right", "both"):
+            self._log("ignoring haptics preview with invalid side %r" % (side,))
+            return
 
         settings = self.settings
         if not settings["enabled"]:
@@ -659,7 +669,7 @@ class Daemon:
         self._last_haptics_preview = now
 
         try:
-            preview(now)
+            preview(now, side)
         except Exception as exc:
             self._log("haptics preview failed: %s" % (exc,))
 

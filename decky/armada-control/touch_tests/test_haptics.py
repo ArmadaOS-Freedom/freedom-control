@@ -12,6 +12,7 @@ from py_modules.freedom_touch.haptics import (
     EV_FF,
     FF_RUMBLE,
     Haptics,
+    SIDE_ADDRESSES,
 )
 
 RIGHT_PATH = "/dev/input/event4"
@@ -20,8 +21,8 @@ VIRTUAL_PATH = "/dev/input/event6"
 XBOX_PATH = "/dev/input/event7"
 NO_RUMBLE_PATH = "/dev/input/event8"
 
-RIGHT_REAL = "/sys/devices/platform/soc/i2c-2/2-005a/input/input8"
-LEFT_REAL = "/sys/devices/platform/soc/i2c-2/2-005b/input/input9"
+RIGHT_REAL = "/sys/devices/platform/soc/i2c-2/2-005b/input/input8"
+LEFT_REAL = "/sys/devices/platform/soc/i2c-2/2-005a/input/input9"
 VIRTUAL_REAL = "/sys/devices/virtual/input/input10"
 XBOX_REAL = "/sys/devices/platform/soc/i2c-1/1-005b/input/input11"
 NO_RUMBLE_REAL = "/sys/devices/platform/soc/i2c-2/2-005a/input/input12"
@@ -162,7 +163,8 @@ class HapticsDiscoveryTests(unittest.TestCase):
         self.assertEqual(xbox.writes, [])
         self.assertEqual(no_rumble.writes, [])
 
-    def test_physical_path_maps_5a_right_and_5b_left(self):
+    def test_physical_path_maps_5a_left_and_5b_right(self):
+        self.assertEqual(SIDE_ADDRESSES, {"5a": "left", "5b": "right"})
         _harness, haptics, right, left = standard_harness()
 
         haptics.consume([pad_event("right", 0.5, 0.5)], 1.0)
@@ -437,6 +439,23 @@ class HapticsStrengthTests(unittest.TestCase):
         self.assertEqual(right.writes, [(EV_FF, 41, 1), (EV_FF, 41, 1)])
         self.assertEqual(left.writes, [(EV_FF, 42, 1), (EV_FF, 42, 1)])
         self.assertEqual(len(right.uploads), 1)
+
+    def test_preview_can_select_one_side(self):
+        _harness, haptics, right, left = standard_harness()
+
+        haptics.preview(2.0, "left")
+        self.assertEqual(right.writes, [])
+        self.assertEqual(left.writes, [(EV_FF, 42, 1)])
+
+        haptics.preview(2.1, "right")
+        self.assertEqual(right.writes, [(EV_FF, 41, 1)])
+        self.assertEqual(left.writes, [(EV_FF, 42, 1)])
+
+        haptics.preview(2.2, "both")
+        self.assertEqual(right.writes, [(EV_FF, 41, 1), (EV_FF, 41, 1)])
+        self.assertEqual(left.writes, [(EV_FF, 42, 1), (EV_FF, 42, 1)])
+        with self.assertRaises(ValueError):
+            haptics.preview(2.3, "invalid")
 
     def test_preview_respects_disabled_and_zero_strength(self):
         _harness, haptics, right, left = standard_harness(enabled=False)
