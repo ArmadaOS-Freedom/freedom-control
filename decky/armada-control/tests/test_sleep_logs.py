@@ -88,6 +88,29 @@ class SleepLogTests(unittest.TestCase):
         self.assertEqual(self.hook.read_bytes(), HOOK_SOURCE)
         self.assertEqual(stat.S_IMODE(self.hook.stat().st_mode), 0o755)
 
+    def test_enabling_installs_a_crlf_hook_with_lf(self):
+        self.source.write_bytes(HOOK_SOURCE.replace(b"\n", b"\r\n"))
+
+        with mock.patch.object(system.subprocess, "run"):
+            self.assertIs(system.set_sleep_logs_enabled(True), True)
+
+        self.assertEqual(self.hook.read_bytes(), HOOK_SOURCE)
+
+    def test_checking_enabled_repairs_a_crlf_hook_only_once(self):
+        crlf_hook = HOOK_SOURCE.replace(b"\n", b"\r\n")
+        self.source.write_bytes(crlf_hook)
+        self.hook.parent.mkdir(parents=True)
+        self.hook.write_bytes(crlf_hook)
+        self.dropin.parent.mkdir(parents=True)
+        self.dropin.write_bytes(system.sleep_log_dropin().encode("utf-8"))
+
+        with mock.patch.object(system.subprocess, "run") as run:
+            self.assertIs(system.get_sleep_logs_enabled(), True)
+            self.assertEqual(self.hook.read_bytes(), HOOK_SOURCE)
+            self.assertIs(system.get_sleep_logs_enabled(), True)
+
+        run.assert_called_once()
+
     def test_disabling_restores_libraries_and_never_leaks_the_bundle_path(self):
         self.dropin.parent.mkdir(parents=True)
         self.dropin.write_text(system.sleep_log_dropin(), encoding="utf-8")
