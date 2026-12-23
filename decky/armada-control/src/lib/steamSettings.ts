@@ -1,3 +1,5 @@
+import { SteamSettingWrites } from "./steamSettingWrites.ts";
+
 const GLOBAL_RESOLUTION_KEY = "gamescope_game_resolution_global";
 const STARTUP_MARKER_KEY = "armada-resolution-preset-applied";
 
@@ -25,33 +27,30 @@ export function gameResolutionDimensions(value: string): [string, string] {
   return match ? [match[1], match[2]] : ["", ""];
 }
 
-let pendingFallback: { store: unknown; staleValue: string | undefined } | null = null;
-
-function resolveCached(raw: unknown): string {
-  if (
-    pendingFallback &&
-    window.settingsStore === pendingFallback.store &&
-    raw === pendingFallback.staleValue
-  ) {
-    return "1280x720";
-  }
-  pendingFallback = null;
-  return (typeof raw === "string" ? raw : "") || "Default";
-}
+const globalWrites = new SteamSettingWrites<object, string>();
+const appWrites = new WeakMap<object, SteamSettingWrites<number, string>>();
+const normalizeResolution = (raw: unknown) => (typeof raw === "string" && raw) || "Default";
 
 export function getGlobalResolution(): string {
-  const raw = window.settingsStore?.GetClientSetting?.(GLOBAL_RESOLUTION_KEY)?.[0];
-  return resolveCached(raw);
+  const store = window.settingsStore;
+  const setting = store?.GetClientSetting?.(GLOBAL_RESOLUTION_KEY);
+  return (store && globalWrites.read(store, setting ? normalizeResolution(setting[0]) : undefined)) || "Default";
 }
 
 export async function setGlobalResolution(value: string): Promise<string> {
   const store = window.settingsStore;
-  const setting = store?.GetClientSetting?.(GLOBAL_RESOLUTION_KEY);
-  const setter = setting?.[1];
-  if (!setter) throw new Error("Steam settings are unavailable");
-  await Promise.resolve(setter(value));
-  pendingFallback = null;
-  return value || "Default";
+  if (!store) throw new Error("Steam settings are unavailable");
+  const applied = normalizeResolution(value);
+  let setter: ((value: string) => unknown) | undefined;
+  await globalWrites.write(store, applied, () => {
+    const setting = store?.GetClientSetting?.(GLOBAL_RESOLUTION_KEY);
+    setter = setting?.[1];
+    return normalizeResolution(setting?.[0]);
+  }, () => {
+    if (!setter) throw new Error("Steam settings are unavailable");
+    return setter(value);
+  });
+  return applied;
 }
 
 let inflightInit: Promise<string> | null = null;
@@ -64,41 +63,49 @@ export function initializeGlobalResolution(): Promise<string> {
       await app.WaitForServicesInitialized();
     }
     const setting = window.settingsStore?.GetClientSetting?.(GLOBAL_RESOLUTION_KEY);
-    const rawCurrent = setting?.[0];
     const setter = setting?.[1];
     const storage = window.localStorage;
     if (!setter || !storage || storage.getItem(STARTUP_MARKER_KEY)) {
-      return resolveCached(rawCurrent);
+      return getGlobalResolution();
     }
-    if (!rawCurrent || rawCurrent === "Native" || rawCurrent === "Default") {
-      const store = window.settingsStore;
+    const current = getGlobalResolution();
+    if (current === "Native" || current === "Default") {
       await setGlobalResolution("1280x720");
-      const after = window.settingsStore?.GetClientSetting?.(GLOBAL_RESOLUTION_KEY)?.[0];
-      if (after === rawCurrent) {
-        pendingFallback = { store, staleValue: after };
-      }
-      storage.setItem(STARTUP_MARKER_KEY, "1");
-      return "1280x720";
     }
     storage.setItem(STARTUP_MARKER_KEY, "1");
-    return rawCurrent;
+    return getGlobalResolution();
   })().finally(() => {
     inflightInit = null;
   });
   return inflightInit;
 }
 
+async function readAppResolution(appid: number, apps: any): Promise<string | undefined> {
+  if (typeof apps?.GetResolutionOverrideForApp === "function") {
+    return normalizeResolution(await apps.GetResolutionOverrideForApp(appid));
+  }
+  const details = window.appDetailsStore as any;
+  const requested = await details?.RequestAppDetails?.(appid);
+  // Some Steam builds request a refresh without returning the app details.
+  const info = typeof requested === "object" && requested ? requested : details?.GetAppDetails?.(appid);
+  if (info) return normalizeResolution(info.strResolutionOverride);
+}
+
+function writesForApps(apps: object): SteamSettingWrites<number, string> {
+  let writes = appWrites.get(apps);
+  if (!writes) appWrites.set(apps, writes = new SteamSettingWrites());
+  return writes;
+}
+
 export async function getAppResolution(appid: number): Promise<string> {
-  const direct = (window as any).SteamClient?.Apps?.GetResolutionOverrideForApp;
-  if (typeof direct === "function") {
-    const current = await direct.call((window as any).SteamClient.Apps, appid);
-    return current || "Default";
-  }
-  const details = (window as any).appDetailsStore;
-  const requestDetails = details?.RequestAppDetails;
-  if (typeof requestDetails === "function") {
-    const info = await requestDetails.call(details, appid);
-    return info?.strResolutionOverride || "Default";
-  }
-  return "Default";
+  const apps = window.SteamClient?.Apps;
+  const read = () => readAppResolution(appid, apps);
+  return (await (apps ? writesForApps(apps).readAsync(appid, read) : read())) || "Default";
+}
+
+export async function setAppResolution(appid: number, value: string): Promise<void> {
+  const apps = window.SteamClient?.Apps;
+  if (!apps?.SetAppResolutionOverride) throw new Error("Steam resolution settings are unavailable");
+  await writesForApps(apps).write(appid, normalizeResolution(value), () => readAppResolution(appid, apps).catch(() => undefined),
+    () => apps.SetAppResolutionOverride(appid, value));
 }

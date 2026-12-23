@@ -4,6 +4,7 @@ import {
 } from "./protonPolicy";
 import { readCompatTools } from "./compatTools";
 import { getCompatManagerTools } from "./compatManager";
+import { SteamSettingWrites } from "./steamSettingWrites";
 import { isManagedType, localGameById, readLibrary, STEAM_SHORTCUT_APP_TYPE } from "./steamLibrary";
 export { isManagedType, STEAM_SHORTCUT_APP_TYPE } from "./steamLibrary";
 export {
@@ -150,13 +151,23 @@ function appDetails(appid: string): any {
   }
 }
 
+// Steam can report its automatic choice after a pin is cleared. Compare the
+// explicit mapping rather than the name of the automatically selected tool.
+const nativeCompatTool = (details: any): string | undefined => typeof details?.strCompatToolName === "string"
+  ? (Number(details.nCompatToolPriority || 0) >= 250 ? details.strCompatToolName : "") : undefined;
+const compatWrites = new SteamSettingWrites<string, string>();
+
 export async function resolveCompatState(appid: string): Promise<CompatState | null> {
-  const details = await resolveDetails(appid);
-  if (!details) return null;
-  return {
-    tool: String(details.strCompatToolName || ""),
-    priority: Number(details.nCompatToolPriority || 0),
-  };
+  let details: any;
+  const tool = await compatWrites.readAsync(appid, async () => {
+    const cached = appDetails(appid);
+    details = nativeCompatTool(cached) !== undefined ? cached : await resolveDetails(appid);
+    return nativeCompatTool(details);
+  });
+  if (tool === undefined) return null;
+  const priority = Number(details?.nCompatToolPriority || 0);
+  if (tool) return { tool, priority: tool === nativeCompatTool(details) ? priority : 250 };
+  return { tool: String(details?.strCompatToolName || ""), priority: priority >= 250 ? 0 : priority };
 }
 
 export function compatSelection(state: CompatState | null, defaultTool?: string): string {
@@ -167,7 +178,9 @@ export function compatSelection(state: CompatState | null, defaultTool?: string)
 export async function specifyCompatTool(appid: string, toolName: string): Promise<void> {
   const store = apps();
   if (!store?.SpecifyCompatTool) throw new Error("Steam compatibility settings are unavailable");
-  await store.SpecifyCompatTool(Number(appid), toolName === FOLLOW_STEAM_COMPAT ? "" : toolName);
+  const tool = toolName === FOLLOW_STEAM_COMPAT ? "" : toolName;
+  await compatWrites.write(appid, tool, () => nativeCompatTool(appDetails(appid)),
+    () => store.SpecifyCompatTool(Number(appid), tool));
 }
 
 const delay = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));

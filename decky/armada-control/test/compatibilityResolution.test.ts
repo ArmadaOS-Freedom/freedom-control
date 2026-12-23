@@ -3,7 +3,7 @@ import test from "node:test";
 import * as React from "react";
 import * as jsxRuntime from "react/jsx-runtime";
 import { act, create } from "react-test-renderer";
-import * as steamSettings from "../src/lib/steamSettings.ts";
+import * as steamSettingWrites from "../src/lib/steamSettingWrites.ts";
 import { loadModule } from "./helpers/loadModule.ts";
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -17,29 +17,46 @@ function deferred<T>() {
 async function setup(options: {
   read?: (appid: number) => Promise<string>;
   failReset?: boolean;
+  lagWrites?: boolean;
+  slowWrite?: (value: string) => Promise<void>;
+  savedTool?: string;
+  nativeTool?: string;
 } = {}) {
   const games = [{ appid: "7", name: "First game" }, { appid: "8", name: "Second game" }];
   const stored = new Map([[7, "Default"], [8, "Default"]]);
   const writes: Array<[number, string]> = [];
-  let modal: any, tree: any;
+  let modal: any, tree: any, configSnapshot: any;
+  let nativeTool = options.nativeTool ?? "proton";
+  const detailsListeners = new Set<(details: unknown) => void>();
+  const notifyDetails = () => detailsListeners.forEach(listener => listener({ strCompatToolName: nativeTool }));
   const noop = async () => {};
+  const intervals = new Set<() => void>();
+  let globalResolution = "Native";
+  const globalWrites: string[] = [];
   const fakeWindow = { SteamClient: { Apps: {
-    SetAppResolutionOverride(appid: number, value: string) {
+    GetResolutionOverrideForApp: options.read ?? (async (appid: number) => stored.get(appid) ?? "Default"),
+    RegisterForAppDetails(_appid: number, listener: (details: unknown) => void) {
+      detailsListeners.add(listener);
+      return { unregister: () => detailsListeners.delete(listener) };
+    },
+    async SetAppResolutionOverride(appid: number, value: string) {
       if (options.failReset && value === "Default") throw Error("reset failed");
       writes.push([appid, value]);
-      stored.set(appid, value);
+      if (options.slowWrite) await options.slowWrite(value);
+      if (!options.lagWrites) stored.set(appid, value);
     },
-  } } };
+  } }, settingsStore: {
+    GetClientSetting: () => [globalResolution, (value: string) => {
+      globalWrites.push(value);
+      if (!options.lagWrites) globalResolution = value;
+      return options.slowWrite?.(value);
+    }],
+  }, setInterval: (callback: () => void) => { intervals.add(callback); return callback; },
+    clearInterval: (callback: () => void) => { intervals.delete(callback); } };
   const widgets = Object.fromEntries(["ButtonRow", "ControlRow", "SelectEdit", "SliderEdit", "ToggleRow"].map(name => [name, name]));
   const ui = Object.fromEntries(["Focusable", "TextField", "DialogBody", "DialogButton", "DialogControlsSection", "DialogFooter", "Dropdown", "Field", "PanelSection"].map(name => [name, name]));
   const i18n = { t: (key: string) => key, translateLabel: (label: string) => label, getCurrentLocale: () => "en" };
-  const settings = {
-    ...steamSettings,
-    getAppResolution: options.read ?? (async (appid: number) => stored.get(appid) ?? "Default"),
-    getGlobalResolution: () => "Native",
-    initializeGlobalResolution: async () => "Native",
-    setGlobalResolution: async (value: string) => value,
-  };
+  const settings = loadModule("lib/steamSettings.ts", { "./steamSettingWrites.ts": steamSettingWrites }, { window: fakeWindow });
   const react = { react: React, "react/jsx-runtime": jsxRuntime };
   const { GameResolutionEdit } = loadModule("components/GameResolutionEdit.tsx", {
     ...react, "@decky/ui": ui, "./widgets": widgets, "../i18n": i18n, "../lib/steamSettings": settings,
@@ -61,9 +78,10 @@ async function setup(options: {
     "../lib/games": { availableGames: () => [...games], gameDisplayName: (game: any) => game.name },
     "../lib/steamCompat": {
       FOLLOW_STEAM_COMPAT: "follow", USE_DEFAULT_COMPAT: "default",
-      defaultWindowsCompatTool: () => "proton", compatSelection: () => "follow",
-      getProtonTools: async () => [], getAppCompatTools: async () => [],
-      handledGameAppids: () => [], resolveCompatState: async () => ({}),
+      defaultWindowsCompatTool: () => "proton",
+      compatSelection: (state: { tool: string } | null) => !state?.tool ? "follow" : state.tool === "proton" ? "default" : state.tool,
+      getProtonTools: async () => [{ id: "proton", label: "Proton" }, { id: "preview", label: "Preview" }], getAppCompatTools: async () => [],
+      handledGameAppids: () => [], resolveCompatState: async () => ({ tool: nativeTool, priority: nativeTool ? 250 : 0 }),
       resolveProfileAppids: async (ids: string[]) => ids, resetCompatToolToDefault: async () => "follow",
       resetLaunchOptionsForGame: noop, resetAllGamePolicies: noop,
       markCompatHandled: () => {}, migrateWindowsCompatTool: noop,
@@ -71,13 +89,16 @@ async function setup(options: {
     },
   }, { window: fakeWindow });
   const initialConfig = {
-    game: null, installedGames: games, tweaks: { global: {}, games: {} },
+    game: null, installedGames: games, tweaks: { global: {}, games: options.savedTool ? {
+      7: { name: "First game", steamCompatTool: options.savedTool, env: { CUSTOM: "1" } },
+    } : {} },
     fexProfiles: { default: { label: "Default", config: {} } }, perf: {}, turnipDrivers: [], envPresets: [],
   };
   const library = { value: games, error: null, loading: false, refresh: noop };
   const onBackChange = () => {};
   function Wrapper() {
     const [config, setConfig] = React.useState(initialConfig);
+    configSnapshot = config;
     return React.createElement(Compatibility, { config, setConfig, flushTweaks: noop, library, onBackChange });
   }
   await act(async () => { tree = create(React.createElement(Wrapper)); });
@@ -88,7 +109,13 @@ async function setup(options: {
     await act(async () => { callback?.(); await new Promise(resolve => setImmediate(resolve)); });
   };
   return {
-    stored, writes, nodes, resolution, button, settle,
+    stored, writes, globalWrites, nodes, resolution, button, settle,
+    publishGlobal: (value: string) => { globalResolution = value; },
+    publishTool: (value: string) => settle(() => { nativeTool = value; notifyDetails(); }),
+    tool: () => nodes("SelectEdit").find((node: any) => node.props.label === "compatibility.tool")?.props.value,
+    gameSettings: () => configSnapshot.tweaks.games[7],
+    refresh: () => settle(() => { intervals.forEach(callback => callback()); }),
+    defaults: () => settle(() => { button("gameSettings.editDefaults").props.onClick(); }),
     open: (appid = "7") => settle(() => { nodes("SelectEdit")[0].props.onChange(appid); }),
     back: () => settle(() => { button("gameLibrary.back").props.onClick(); }),
     choose: (value: string) => settle(() => { resolution().props.onChange(value); }),
@@ -157,6 +184,57 @@ test("resetting an already-default game discards its unsaved custom resolution",
   await app.choose("custom");
   assert.deepEqual(app.nodes("TextField").map((node: any) => node.props.value), ["", ""]);
   assert.equal(app.button("common.save").props.disabled, true);
+});
+
+test("per-game and global resolution stay optimistic during bursts and reconcile later Steam edits", async t => {
+  for (const global of [false, true]) {
+    const firstWrite = deferred<void>();
+    const app = await setup({ lagWrites: true, slowWrite: value => value === "1920x1080" ? firstWrite.promise : Promise.resolve() });
+    t.after(app.close);
+    if (global) await app.defaults(); else await app.open();
+    await app.choose("1920x1080");
+    assert.equal(app.resolution().props.value, "1920x1080");
+    await app.choose("960x540");
+    assert.equal(app.resolution().props.value, "960x540");
+    await app.refresh();
+    assert.equal(app.resolution().props.value, "960x540");
+    await app.settle(() => firstWrite.resolve());
+    assert.deepEqual(global ? app.globalWrites : app.writes.map(([, value]) => value), ["1920x1080", "960x540"]);
+    const publish = global ? app.publishGlobal : (value: string) => app.stored.set(7, value);
+    publish("1920x1080");
+    await app.refresh();
+    assert.equal(app.resolution().props.value, "960x540");
+    publish("960x432");
+    await app.refresh();
+    assert.equal(app.resolution().props.value, "custom");
+    assert.deepEqual(app.nodes("TextField").map((node: any) => node.props.value), ["960", "432"]);
+    publish("1920x1080");
+    await app.refresh();
+    assert.equal(app.resolution().props.value, "1920x1080");
+  }
+});
+
+test("Steam compatibility changes update an existing profile without losing repair choices on first read", async t => {
+  const app = await setup({ savedTool: "missing-proton" });
+  t.after(app.close);
+  await app.open();
+  assert.equal(app.tool(), "default");
+  assert.equal(app.gameSettings().steamCompatTool, "missing-proton");
+  await app.publishTool("preview");
+  assert.equal(app.tool(), "preview");
+  assert.equal(app.gameSettings().steamCompatTool, "preview");
+  await app.publishTool("");
+  assert.equal(app.tool(), "follow");
+  assert.equal(app.gameSettings().steamCompatTool, "follow");
+  assert.deepEqual(app.gameSettings().env, { CUSTOM: "1" });
+});
+
+test("a Steam compatibility edit made before opening the panel updates an existing profile", async t => {
+  const app = await setup({ savedTool: "proton", nativeTool: "preview" });
+  t.after(app.close);
+  await app.open();
+  assert.equal(app.tool(), "preview");
+  assert.equal(app.gameSettings().steamCompatTool, "preview");
 });
 
 test("resetting during a read prevents the pre-reset value from returning", async t => {
