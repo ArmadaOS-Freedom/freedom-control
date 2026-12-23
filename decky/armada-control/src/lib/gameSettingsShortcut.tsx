@@ -27,7 +27,17 @@ export function openGameSettings(game: GameRef) {
   Navigation.OpenQuickAccessMenu(QuickAccessTab.Decky);
 }
 
+function isLibraryMenu(value: any): boolean {
+  return typeof value === "function" && typeof value.prototype?.BuildManageSubmenu === "function";
+}
+
 function libraryContextMenu() {
+  // Decky 4 can inspect Steam's private module scopes; Decky 3 uses the exported wrapper.
+  const dfl = (window as any).DFL;
+  if (typeof dfl?.findVar === "function") {
+    const menu = dfl.findVar(isLibraryMenu);
+    if (isLibraryMenu(menu)) return menu;
+  }
   const owner = findModuleChild((module: any) => {
     if (!module || typeof module !== "object") return undefined;
     for (const key in module) {
@@ -46,7 +56,7 @@ function libraryContextMenu() {
     }
   });
   const menu = wrapper && fakeRenderComponent(wrapper as any)?.type;
-  return menu?.prototype?.BuildManageSubmenu ? menu : null;
+  return isLibraryMenu(menu) ? menu : null;
 }
 
 // Steam's library menu is internal and unversioned: if any lookup fails, the item is simply missing.
