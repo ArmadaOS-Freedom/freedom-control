@@ -243,6 +243,7 @@ class FakeHaptics:
         self.consumed = []
         self.strengths = []
         self.previews = []
+        self.preview_sides = []
         self.stops = 0
         self.closed = 0
 
@@ -252,8 +253,9 @@ class FakeHaptics:
     def set_strength(self, percent):
         self.strengths.append(percent)
 
-    def preview(self, now):
+    def preview(self, now, side=None):
         self.previews.append(now)
+        self.preview_sides.append(side)
 
     def refresh(self, now):
         self.refreshed.append(now)

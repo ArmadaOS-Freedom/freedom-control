@@ -25,6 +25,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import uuid
 
 import decky
@@ -44,6 +45,7 @@ from py_modules.freedom_touch.presets import (  # noqa: E402
     find_preset,
     preset_catalog,
 )
+from py_modules.freedom_touch.haptics import Haptics  # noqa: E402
 from py_modules.freedom_touch.runtime_policy import (  # noqa: E402
     is_legacy_settings,
     validate_settings,
@@ -337,29 +339,85 @@ class TouchController:
                 )
         return dict(self._status)
 
-    async def preview_haptics(self):
-        """Ask the daemon for one direct preview tick; never asserts success."""
+    async def preview_haptics(self, side="both"):
+        """Play an explicit short tick without requiring the virtual controller."""
 
+        if side not in ("left", "right", "both"):
+            raise ValueError("side must be left, right or both")
         settings = self._settings
         if (
-            not settings["enabled"]
-            or not settings.get("haptics_enabled", True)
+            not settings.get("haptics_enabled", True)
             or settings.get("haptics_strength", 0) <= 0
-            or not self._child_running()
-            or self._status.get("haptics_available") is not True
-            or self._status.get("auto_hide_active") is True
         ):
             return {"queued": False}
 
         try:
             async with self._ensure_lock():
-                await self._send_unlocked({"type": "preview_haptics"})
+                settings = self._settings
+                if (
+                    not settings.get("haptics_enabled", True)
+                    or settings.get("haptics_strength", 0) <= 0
+                ):
+                    return {"queued": False}
+                if settings["enabled"] and self._child_running():
+                    if self._status.get("haptics_available") is not True:
+                        return {"queued": False}
+                    message = {"type": "preview_haptics"}
+                    if side != "both":
+                        message["side"] = side
+                    await self._send_unlocked(message)
+                    result = {
+                        "queued": True,
+                        "sides": ["left", "right"] if side == "both" else [side],
+                        "mode": "daemon",
+                    }
+                else:
+                    result = await asyncio.to_thread(
+                        self._direct_preview_haptics, side
+                    )
         except Exception as exc:
-            decky.logger.error(
-                "Freedom Touch haptics preview failed: %s", exc
-            )
+            decky.logger.error("Freedom Touch haptics preview failed: %s", exc)
             return {"queued": False}
-        return {"queued": True}
+        decky.logger.info("Freedom Touch haptics preview: %s", result)
+        return result
+
+    def _direct_preview_haptics(self, side):
+        """Own the selected nodes briefly while the daemon is not running."""
+
+        haptics = Haptics(enabled=True)
+        sent = []
+        try:
+            haptics.set_strength(self._settings["haptics_strength"])
+            haptics.refresh(time.monotonic())
+            haptics.preview(time.monotonic(), side)
+            selected = ("left", "right") if side == "both" else (side,)
+            sent = [
+                name
+                for name in selected
+                if name in haptics._nodes
+                and haptics._nodes[name].effect_id is not None
+            ]
+            if sent:
+                time.sleep(0.080)
+            return {"queued": bool(sent), "sides": sent, "mode": "direct"}
+        except Exception as exc:
+            decky.logger.error("Freedom Touch direct haptics preview failed: %s", exc)
+            return {"queued": False, "sides": sent, "mode": "direct"}
+        finally:
+            haptics.close()
+
+    async def stop_haptics(self):
+        """Stop daemon-owned effects; direct previews already stop before returning."""
+
+        try:
+            async with self._ensure_lock():
+                if self._child_running():
+                    await self._send_unlocked({"type": "stop_haptics"})
+                    return {"stopped": True, "mode": "daemon"}
+                return {"stopped": True, "mode": "direct"}
+        except Exception as exc:
+            decky.logger.error("Freedom Touch haptics stop failed: %s", exc)
+            return {"stopped": False}
 
     async def set_controls_visible(self, visible):
         """Request a session-only overlay visibility change.

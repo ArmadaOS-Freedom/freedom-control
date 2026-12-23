@@ -91,15 +91,15 @@ test("saved custom values reopen; reset and profile changes discard drafts", () 
   assert.deepEqual(app.nodes("TextField").map(node => node.props.value), ["", ""]);
 });
 
-test("failed saves preserve custom draft and permit retry; pending saves are serialized", async () => {
+test("failed saves preserve custom draft and permit retry; duplicate saves are ignored", async () => {
   let calls = 0, resolve!: (value: boolean) => void;
   const app = editor("960x432", () => { calls++; return new Promise<boolean>(done => { resolve = done; }); });
   app.type(0, "1000");
   const click = app.nodes("ButtonRow")[0].props.onClick;
   click(); click(); app.render();
   assert.equal(calls, 1);
-  assert.ok(app.nodes("TextField").every(node => node.props.disabled));
-  assert.ok(app.nodes("SelectEdit")[0].props.disabled);
+  assert.ok(app.nodes("TextField").every(node => !node.props.disabled));
+  assert.ok(!app.nodes("SelectEdit")[0].props.disabled);
   resolve(false); await app.settle();
   assert.equal(app.nodes("TextField")[0].props.value, "1000");
   assert.equal(app.nodes("ButtonRow")[0].props.disabled, false);
@@ -108,4 +108,22 @@ test("failed saves preserve custom draft and permit retry; pending saves are ser
   app.props.disabled = true; app.render();
   app.nodes("ButtonRow")[0].props.onClick();
   assert.equal(calls, 2);
+});
+
+test("a later custom edit stays usable and an earlier completion cannot replace it", async () => {
+  const requests: Array<{ value: string; resolve: (ok: boolean) => void }> = [];
+  const app = editor("960x432", value => new Promise(resolve => { requests.push({ value, resolve }); }));
+  app.type(0, "1000");
+  app.nodes("ButtonRow")[0].props.onClick();
+  app.render();
+  app.type(0, "1100");
+  app.nodes("ButtonRow")[0].props.onClick();
+  app.render();
+  assert.deepEqual(requests.map(({ value }) => value), ["1000x432", "1100x432"]);
+  requests[0].resolve(true); await app.settle();
+  assert.equal(app.nodes("TextField")[0].props.value, "1100");
+  assert.ok(app.nodes("ButtonRow")[0].props.disabled);
+  app.props.value = "1100x432";
+  requests[1].resolve(true); await app.settle();
+  assert.equal(app.nodes("TextField")[0].props.value, "1100");
 });

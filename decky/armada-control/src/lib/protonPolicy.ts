@@ -9,10 +9,13 @@ export function factoryDefaultTransition(
   explicitTool: string | undefined,
   stateLoaded: boolean,
   previousTool: string,
-  nextTool: string,
-): { oldTool: string; newTool: string } | null {
-  if (explicitTool || !stateLoaded || !nextTool) return null;
-  if (previousTool === nextTool) return null;
+  defaults: string[],
+  tools: CompatTool[],
+): { oldTool: string; newTool: string } | "wait" | null {
+  // Only an image change should move existing pins; a temporary absence is not an image change.
+  const nextTool = defaults[0];
+  if (explicitTool || !stateLoaded || !nextTool || previousTool === nextTool) return null;
+  if (!tools.some((tool) => tool.id === nextTool)) return "wait";
   return {
     oldTool: previousTool || LEGACY_WINDOWS_COMPAT_TOOL,
     newTool: nextTool,

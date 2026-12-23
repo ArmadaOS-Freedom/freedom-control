@@ -529,15 +529,114 @@ def test_preview_haptics_sends_only_the_preview_message(plugin):
 
     result = asyncio.run(plugin.preview_haptics())
 
-    assert result == {"queued": True}
+    assert result == {
+        "queued": True,
+        "sides": ["left", "right"],
+        "mode": "daemon",
+    }
     lines = child.stdin.data.decode("utf-8").splitlines()
     assert len(lines) == 1
     assert json.loads(lines[0]) == {"type": "preview_haptics"}
 
 
+def test_preview_haptics_forwards_one_side_while_automatically_hidden(plugin):
+    child = _preview_ready(plugin)
+    plugin._status["auto_hide_active"] = True
+
+    result = asyncio.run(plugin.preview_haptics("left"))
+
+    assert result == {"queued": True, "sides": ["left"], "mode": "daemon"}
+    lines = child.stdin.data.decode("utf-8").splitlines()
+    assert json.loads(lines[0]) == {"type": "preview_haptics", "side": "left"}
+
+
+def test_preview_haptics_disabled_uses_direct_side(plugin, monkeypatch):
+    async def scenario():
+        await _start(plugin)
+        plugin._settings = controller_module.validate_settings(
+            {"enabled": False, "haptics_enabled": True, "haptics_strength": 40}
+        )
+        calls = []
+
+        def direct(side):
+            calls.append(side)
+            return {"queued": True, "sides": [side], "mode": "direct"}
+
+        monkeypatch.setattr(plugin, "_direct_preview_haptics", direct)
+        assert await plugin.preview_haptics("right") == {
+            "queued": True,
+            "sides": ["right"],
+            "mode": "direct",
+        }
+        assert calls == ["right"]
+
+    asyncio.run(scenario())
+
+
+def test_direct_preview_plays_only_requested_side_and_closes(plugin, monkeypatch):
+    instances = []
+
+    class Node:
+        effect_id = None
+
+    class DirectHaptics:
+        def __init__(self, enabled=True):
+            self.enabled = enabled
+            self._nodes = {"left": Node(), "right": Node()}
+            self.preview_calls = []
+            self.strength = None
+            self.closed = False
+            instances.append(self)
+
+        def set_strength(self, value):
+            self.strength = value
+
+        def refresh(self, now):
+            return None
+
+        def preview(self, now, side):
+            self.preview_calls.append(side)
+            for name in ("left", "right") if side == "both" else (side,):
+                self._nodes[name].effect_id = 41
+
+        def close(self):
+            self.closed = True
+
+    async def scenario():
+        await _start(plugin)
+        plugin._settings = controller_module.validate_settings(
+            {"enabled": False, "haptics_enabled": True, "haptics_strength": 40}
+        )
+        monkeypatch.setattr(controller_module, "Haptics", DirectHaptics)
+        monkeypatch.setattr(controller_module.time, "sleep", lambda _seconds: None)
+        assert await plugin.preview_haptics("left") == {
+            "queued": True,
+            "sides": ["left"],
+            "mode": "direct",
+        }
+        with pytest.raises(ValueError):
+            await plugin.preview_haptics("invalid")
+
+    asyncio.run(scenario())
+    assert len(instances) == 1
+    assert instances[0].preview_calls == ["left"]
+    assert instances[0]._nodes["left"].effect_id == 41
+    assert instances[0]._nodes["right"].effect_id is None
+    assert instances[0].strength == 40 and instances[0].closed
+
+
+def test_stop_haptics_stops_a_running_daemon(plugin):
+    child = _preview_ready(plugin)
+
+    result = asyncio.run(plugin.stop_haptics())
+
+    assert result == {"stopped": True, "mode": "daemon"}
+    lines = child.stdin.data.decode("utf-8").splitlines()
+    assert json.loads(lines[0]) == {"type": "stop_haptics"}
+
+
 def test_preview_haptics_is_gated_without_sending(plugin):
     cases = (
-        {"enabled": False, "haptics_enabled": True, "haptics_strength": 50},
         {"enabled": True, "haptics_enabled": False, "haptics_strength": 50},
         {"enabled": True, "haptics_enabled": True, "haptics_strength": 0},
     )
@@ -552,16 +651,6 @@ def test_preview_haptics_is_gated_without_sending(plugin):
 
         child = _preview_ready(plugin)
         plugin._status["haptics_available"] = False
-        assert await plugin.preview_haptics() == {"queued": False}
-        assert child.stdin.data == b""
-
-        child = _preview_ready(plugin)
-        plugin._status["auto_hide_active"] = True
-        assert await plugin.preview_haptics() == {"queued": False}
-        assert child.stdin.data == b""
-
-        child = _preview_ready(plugin)
-        child.returncode = 7
         assert await plugin.preview_haptics() == {"queued": False}
         assert child.stdin.data == b""
 

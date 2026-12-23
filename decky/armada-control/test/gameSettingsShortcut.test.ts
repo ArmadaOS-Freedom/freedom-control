@@ -48,7 +48,7 @@ test("a request made before the panel mounts is delivered once, including after 
   assert.deepEqual(seen, ["620", "400"]);
 });
 
-test("the Steam Manage submenu opens the selected overview even when another game is running", () => {
+for (const decky of [3, 4]) test(`Decky ${decky} Manage submenu opens the selected overview and unpatches`, () => {
   const seen: string[] = [];
   let after: ((this: any, args: unknown[], result: any) => any) | undefined;
   let unpatched = false;
@@ -60,16 +60,22 @@ test("the Steam Manage submenu opens the selected overview even when another gam
       MenuItem: "MenuItem",
       Navigation: { OpenQuickAccessMenu: () => {} },
       QuickAccessTab: { Decky: "Decky" },
-      findModuleChild: (select: (candidate: unknown) => any) => select(module),
+      findModuleChild: (select: (candidate: unknown) => any) => decky === 3 ? select(module) : null,
       fakeRenderComponent: () => ({ type: LibraryMenu }),
-      afterPatch: (_prototype: unknown, _name: string, handler: typeof after) => {
+      afterPatch: (prototype: unknown, name: string, handler: typeof after) => {
+        assert.equal(prototype, LibraryMenu.prototype);
+        assert.equal(name, "BuildManageSubmenu");
         after = handler;
         return { unpatch: () => { unpatched = true; } };
       },
     },
     "./steamCompat": { isManagedType: (type: number) => type === 1, STEAM_SHORTCUT_APP_TYPE: 1073741824 },
     "../i18n": { t: (key: string) => key },
-  }, { window: { Router: { MainRunningApp: { appid: 400 } }, DeckyPluginLoader: { deckyState: { setActivePlugin: () => {} } } } });
+  }, { window: {
+    Router: { MainRunningApp: { appid: 400 } },
+    DeckyPluginLoader: { deckyState: { setActivePlugin: () => {} } },
+    ...(decky === 4 && { DFL: { findVar: (predicate: (value: any) => boolean) => [{}, () => {}, LibraryMenu].find(predicate) } }),
+  } });
   onGameSettingsRequest((game: typeof portal) => seen.push(game.appid));
   const cleanup = registerGameSettingsShortcut();
   assert.ok(after);

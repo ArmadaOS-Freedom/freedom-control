@@ -1,17 +1,18 @@
 import { definePlugin } from "@decky/api";
-import { getCompatApplied, getInitialConfig, getInstalledGames, restoreHomePower, saveCompatApplied, suspendSwipeGestures, syncHomePower } from "./backend";
+import { getCompatApplied, getCompatMappings, getInitialConfig, getLaunchWrapperTokens, restoreHomePower, saveCompatApplied, suspendSwipeGestures, syncHomePower } from "./backend";
 import { registerGameSettingsShortcut } from "./lib/gameSettingsShortcut";
 import { Content } from "./Content";
 import {
   configureCompatPolicy,
-  defaultWindowsCompatTool,
+  getCompatPolicyRevision,
   getProtonTools,
   handledGameAppids,
   migrateWindowsCompatTool,
-  registerDownloadWatcher,
-  sweepInstalledGames,
+  reconcileToolPins,
+  registerLibraryWatcher,
 } from "./lib/steamCompat";
 import { registerLowPowerDownloadEntry } from "./lib/lowPowerDownloads";
+import { watchPluginLaunchWrappers } from "./lib/pluginLaunchWrappers";
 import { factoryDefaultTransition } from "./lib/protonPolicy";
 import { installY700FrameRateChoices } from "./lib/y700FrameRateChoices";
 import { registerSteamProfileLocalization } from "./lib/steamProfileLocalization";
@@ -42,6 +43,7 @@ function watchSideMenus(): () => void {
 
 export default definePlugin(() => {
   const unregisterGameSettingsShortcut = registerGameSettingsShortcut();
+  const stopWatchingPluginWrappers = watchPluginLaunchWrappers(getLaunchWrapperTokens, (window as any).DeckyBackend);
   // Reapply the saved Steam UI preference immediately; the compatibility sweep
   // below depends on installed games and must not delay or gate this.
   syncHomePower().catch((error) => {
@@ -50,7 +52,7 @@ export default definePlugin(() => {
   initializeGlobalResolution().catch((error) => {
     console.warn("[armada-control] global resolution init failed", error);
   });
-  let unregisterDownloadWatcher = () => {};
+  let unregisterLibraryWatcher = () => {};
   let disposeFrameRateChoices = () => {};
   let disposeSystemInfo = () => {};
   const unregisterProfileLocalization = registerSteamProfileLocalization();
@@ -63,6 +65,8 @@ export default definePlugin(() => {
     saveCompatApplied(handledGameAppids()).catch(() => {});
   };
   let cancelled = false;
+  const initialRevision = getCompatPolicyRevision();
+  const services = Promise.resolve().then(() => (window as any).App?.WaitForServicesInitialized?.());
   const handledRequest = getCompatApplied()
     .then((state) => ({ state, loaded: true }))
     .catch(() => ({ state: { appids: [] as string[], protonDefault: "" }, loaded: false }));
@@ -71,7 +75,7 @@ export default definePlugin(() => {
   const configRequest = getInitialConfig();
   configRequest
     .then(async (config) => {
-      await (window as any).App.WaitForServicesInitialized();
+      await services;
       if (cancelled) return;
       try {
         disposeSystemInfo = installSystemInfoCpuNameFallback(config.cpuDeviceClass);
@@ -84,9 +88,8 @@ export default definePlugin(() => {
       }
     })
     .catch(() => {});
-  Promise.all([configRequest, getInstalledGames(), handledRequest])
-    .then(async ([config, games, handled]) => {
-      await (window as any).App.WaitForServicesInitialized();
+  Promise.all([configRequest, handledRequest, services])
+    .then(([config, handled]) => {
       if (cancelled) return;
       try {
         disposeFrameRateChoices = installY700FrameRateChoices(config.deviceId || "");
@@ -99,45 +102,40 @@ export default definePlugin(() => {
         console.warn("[armada-control] Y700 frame-rate filter failed to install", error);
       }
       const explicitTool = config.tweaks?.global?.windowsCompatTool;
+      const startupUnchanged = getCompatPolicyRevision() === initialRevision;
       configureCompatPolicy(
         explicitTool,
         handled.loaded && config.tweaks?.global?.autoApplyCompat !== false,
         handled.state.appids,
         config.protonDefaults,
+        config.tweaks?.games,
+        startupUnchanged,
+        handled.loaded,
       );
-      const persist = handled.loaded ? persistHandledGames : () => {};
-      unregisterDownloadWatcher = registerDownloadWatcher(persist);
-      window.setTimeout(() => {
-        void (async () => {
-          if (cancelled) return;
-          await sweepInstalledGames(games);
-          if (cancelled) return;
-          if (handled.loaded && !explicitTool) {
-            const tools = await getProtonTools();
-            if (cancelled) return;
-            const nextTool = defaultWindowsCompatTool(tools, config.protonDefaults);
-            const transition = factoryDefaultTransition(
-              explicitTool, handled.loaded, handled.state.protonDefault, nextTool,
-            );
-            if (transition) {
-              try {
-                if (transition.oldTool !== transition.newTool) {
-                  await migrateWindowsCompatTool(
-                    games.filter((game) => !game.nonSteam).map((game) => game.appid),
-                    transition.oldTool,
-                    transition.newTool,
-                  );
-                }
-                if (cancelled) return;
-                await saveCompatApplied(handledGameAppids(), transition.newTool);
-                return;
-              } catch (error) {
-              }
-            }
-          }
-          persist();
-        })().catch(() => {});
-      }, 3000);
+      const revision = getCompatPolicyRevision();
+      let factoryDefault = handled.state.protonDefault;
+      const defaults = config.protonDefaults || [];
+      unregisterLibraryWatcher = registerLibraryWatcher(async (managed, active, track) => {
+        const [pins, tools] = await Promise.all([getCompatMappings(), getProtonTools(true)]);
+        if (!active()) return { done: false };
+        const transition = factoryDefaultTransition(explicitTool,
+          handled.loaded && startupUnchanged && getCompatPolicyRevision() === revision, factoryDefault, defaults, tools);
+        if (transition === "wait" || !tools.length || (defaults[0] && !tools.some(({ id }) => id === defaults[0]))) {
+          return { done: false, pins };
+        }
+        if (transition) {
+          const applied = () => active() && getCompatPolicyRevision() === revision;
+          const previousPins = [...managed].filter(id => pins[id] === transition.oldTool);
+          const dangling = tools.some(tool => tool.id === transition.oldTool) ? [] : previousPins;
+          const migrated = await migrateWindowsCompatTool(previousPins, transition.oldTool, transition.newTool, dangling, applied, track);
+          if (!migrated || !applied()) return { done: false, pins };
+          await saveCompatApplied(handledGameAppids(), transition.newTool);
+          factoryDefault = transition.newTool;
+          // Re-read persisted pins before repairing anything outside the factory transition.
+          if (transition.oldTool !== transition.newTool) return { done: false, pins };
+        }
+        return { done: await reconcileToolPins(pins, tools, managed, active, track), pins };
+      }, handled.loaded ? persistHandledGames : () => {});
     })
     .catch(() => {});
   return {
@@ -149,7 +147,8 @@ export default definePlugin(() => {
       restoreHomePower().catch((error) => {
         console.warn("[armada-control] home power restore failed", error);
       });
-      unregisterDownloadWatcher();
+      unregisterLibraryWatcher();
+      stopWatchingPluginWrappers();
       disposeFrameRateChoices();
       disposeSystemInfo();
       unregisterProfileLocalization();

@@ -118,7 +118,7 @@ def _hidden(harness):
 
 
 class ControlsVisibilityDaemonTests(unittest.TestCase):
-    def test_physical_controller_hides_controls_and_mutes_both_haptics_paths(self):
+    def test_physical_controller_mutes_input_haptics_but_allows_preview(self):
         harness = Harness()
         daemon = harness.daemon
         detector = Mock(return_value=False)
@@ -140,10 +140,13 @@ class ControlsVisibilityDaemonTests(unittest.TestCase):
         self.assertFalse(harness.overlay.sent[-1]["visible"])
         self.assertIn(("button", "a", False), harness.sink.batches[-1])
         self.assertEqual(harness.touch.ungrabs, 0)
-        self.assertFalse(harness.haptics.enabled)
         daemon.game_rumble.set_strength.assert_called_with(0)
-        daemon.handle_message({"type": "preview_haptics"})
-        self.assertEqual(harness.haptics.previews, [])
+        consumed = list(harness.haptics.consumed)
+        daemon._consume_haptics([("button", "a", True)], harness.now)
+        self.assertEqual(harness.haptics.consumed, consumed)
+        daemon.handle_message({"type": "preview_haptics", "side": "right"})
+        self.assertTrue(harness.haptics.enabled)
+        self.assertEqual(harness.haptics.preview_sides, ["right"])
 
         _end(harness, 1, 0)
         self.assertEqual(harness.touch.ungrabs, 1)

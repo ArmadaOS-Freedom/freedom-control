@@ -143,22 +143,22 @@ def load_compat_applied():
     try:
         with COMPAT_APPLIED_STATE.open(encoding="utf-8") as f:
             loaded = json.load(f)
-    except (OSError, ValueError):
-        loaded = {}
-    appids = loaded.get("appids") if isinstance(loaded, dict) else None
-    if not isinstance(appids, list):
-        appids = []
-    proton_default = loaded.get("protonDefault") if isinstance(loaded, dict) else ""
+    except FileNotFoundError:
+        return {"appids": [], "protonDefault": ""}
+    # Unreadable history is not a fresh install and must not authorize a bulk migration.
+    if not isinstance(loaded, dict) or not isinstance(loaded.get("appids"), list) or not isinstance(loaded.get("protonDefault", ""), str):
+        raise ValueError(f"Invalid compatibility history: {COMPAT_APPLIED_STATE}")
     return {
-        "appids": sorted({str(appid) for appid in appids if str(appid).isdigit()}, key=int),
-        "protonDefault": proton_default if isinstance(proton_default, str) else "",
+        "appids": sorted({str(appid) for appid in loaded["appids"] if str(appid).isascii() and str(appid).isdigit()}, key=int),
+        "protonDefault": loaded.get("protonDefault", ""),
     }
 
 
 def save_compat_applied(appids, proton_default=None):
     clean = sorted({str(appid) for appid in appids if str(appid).isdigit()}, key=int)
+    previous = load_compat_applied()
     if proton_default is None:
-        proton_default = load_compat_applied()["protonDefault"]
+        proton_default = previous["protonDefault"]
     state = {
         "appids": clean,
         "protonDefault": proton_default if isinstance(proton_default, str) else "",

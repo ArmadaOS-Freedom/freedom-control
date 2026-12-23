@@ -469,7 +469,11 @@ class Daemon:
             return
 
         if kind == "preview_haptics":
-            self._preview_haptics(self._now())
+            self._preview_haptics(self._now(), message.get("side"))
+            return
+
+        if kind == "stop_haptics":
+            self._stop_haptics()
             return
 
         if kind == "stop":
@@ -601,11 +605,10 @@ class Daemon:
     # ------------------------------------------------------------------
 
     def _haptics_enabled(self):
-        return (
-            self.settings["enabled"]
-            and self.settings["haptics_enabled"]
-            and not self.auto_hide_active
-        )
+        return self.settings["enabled"] and self.settings["haptics_enabled"]
+
+    def _input_haptics_enabled(self):
+        return self._haptics_enabled() and not self.auto_hide_active
 
     def _apply_haptics_settings(self):
         """Create/update the optional motor adapter without affecting input."""
@@ -613,7 +616,7 @@ class Daemon:
         enabled = self._haptics_enabled()
         strength = self.settings["haptics_strength"]
         if self.game_rumble is not None:
-            self.game_rumble.set_strength(strength if enabled else 0)
+            self.game_rumble.set_strength(strength if self._input_haptics_enabled() else 0)
         self._ensure_haptics(enabled)
         if self.haptics is None:
             return
@@ -667,8 +670,14 @@ class Daemon:
         except Exception as exc:
             self._log("haptics stop failed: %s" % (exc,))
 
-    def _preview_haptics(self, now):
-        """Play one direct tick on both sides, outside the input path."""
+    def _preview_haptics(self, now, side=None):
+        """Play one direct tick on the selected side(s), outside the input path."""
+
+        if side is None:
+            side = "both"
+        if side not in ("left", "right", "both"):
+            self._log("ignoring haptics preview with invalid side %r" % (side,))
+            return
 
         settings = self.settings
         if not self._haptics_enabled():
@@ -692,13 +701,13 @@ class Daemon:
         self._last_haptics_preview = now
 
         try:
-            preview(now)
+            preview(now, side)
         except Exception as exc:
             self._log("haptics preview failed: %s" % (exc,))
 
     def _consume_haptics(self, events, now):
         haptics = self.haptics
-        if haptics is None:
+        if haptics is None or not self._input_haptics_enabled():
             return
         try:
             haptics.consume(events, now)
@@ -969,7 +978,7 @@ class Daemon:
                     except Exception:
                         ui.close()
                         raise
-                    if self._haptics_enabled():
+                    if self._input_haptics_enabled():
                         self.game_rumble.set_strength(self.settings["haptics_strength"])
                     self.ui, self.source_path = ui, path
                 else:
