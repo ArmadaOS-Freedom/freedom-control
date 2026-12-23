@@ -20,6 +20,7 @@ export const getDeviceConfig = () => call<[], DeviceConfig>("get_device_config")
 export const getExperimentalConfig = () => call<[], ExperimentalConfig>("get_experimental_config");
 export const getAboutConfig = () => call<[], AboutConfig>("get_about_config");
 export const getInstalledGames = () => call<[], InstalledGame[]>("get_installed_games");
+export const getLaunchWrapperTokens = () => call<[], string[]>("get_launch_wrapper_tokens");
 export const getGameMaintenance = (appid: string) => call<[string], GameMaintenanceState>("get_game_maintenance", appid);
 export const clearShaderCache = (appid: string) => call<[string], GameMaintenanceState>("clear_shader_cache", appid);
 export const clearFexCache = (appid: string) => call<[string], GameMaintenanceState>("clear_fex_cache", appid);

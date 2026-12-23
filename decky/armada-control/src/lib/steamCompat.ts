@@ -5,6 +5,7 @@ import {
 import { readCompatTools } from "./compatTools";
 import { getCompatManagerTools } from "./compatManager";
 import { SteamSettingWrites } from "./steamSettingWrites";
+import { pluginWrapperRevision, stripPluginLaunchWrappers } from "./pluginLaunchWrappers";
 import { isManagedType, localGameById, readLibrary, STEAM_SHORTCUT_APP_TYPE } from "./steamLibrary";
 export { isManagedType, STEAM_SHORTCUT_APP_TYPE } from "./steamLibrary";
 export {
@@ -207,8 +208,10 @@ export function wrapLaunchOptions(current: string): string | null {
   }
   const command = opts.indexOf(COMMAND_TOKEN);
   if (command === -1) return opts.includes(LAUNCH_WRAPPER) ? null : `${DEFAULT_LAUNCH_OPTIONS} ${opts}`;
-  const prefix = opts.slice(0, command);
-  if (prefix.includes(LAUNCH_WRAPPER) || (prefix && !/[\s("';&|]$/.test(prefix))) return null;
+  const original = opts.slice(0, command);
+  const prefix = stripPluginLaunchWrappers(original);
+  if (prefix.includes(LAUNCH_WRAPPER)) return prefix === original ? null : prefix + opts.slice(command);
+  if (prefix && !/[\s("';&|]$/.test(prefix)) return null;
   return prefix + DEFAULT_LAUNCH_OPTIONS + opts.slice(command + COMMAND_TOKEN.length);
 }
 
@@ -647,6 +650,7 @@ export function registerLibraryWatcher(onStartup: Startup, onHandledChange: () =
   let pins: Record<string, string> | undefined;
   let previous: Set<string> | undefined;
   let startupLibrary: Set<string> | undefined;
+  let wrapperRevision = pluginWrapperRevision();
   const active = () => !stopped;
   const track: TrackBinding = (cancel) => {
     if (stopped) cancel();
@@ -659,6 +663,11 @@ export function registerLibraryWatcher(onStartup: Startup, onHandledChange: () =
     const before = handledAppids.size;
     try {
       const { games, complete, managed } = readLibrary();
+      const nextWrapperRevision = pluginWrapperRevision();
+      if (nextWrapperRevision !== wrapperRevision) {
+        wrapperRevision = nextWrapperRevision;
+        wrapped.clear();
+      }
       if (complete) {
         const present = new Set(games.map(({ appid }) => appid));
         for (const id of wrapped) if (!present.has(id)) wrapped.delete(id);

@@ -1,5 +1,5 @@
 import { definePlugin } from "@decky/api";
-import { getCompatApplied, getCompatMappings, getInitialConfig, restoreHomePower, saveCompatApplied, suspendSwipeGestures, syncHomePower } from "./backend";
+import { getCompatApplied, getCompatMappings, getInitialConfig, getLaunchWrapperTokens, restoreHomePower, saveCompatApplied, suspendSwipeGestures, syncHomePower } from "./backend";
 import { registerGameSettingsShortcut } from "./lib/gameSettingsShortcut";
 import { Content } from "./Content";
 import {
@@ -12,6 +12,7 @@ import {
   registerLibraryWatcher,
 } from "./lib/steamCompat";
 import { registerLowPowerDownloadEntry } from "./lib/lowPowerDownloads";
+import { watchPluginLaunchWrappers } from "./lib/pluginLaunchWrappers";
 import { factoryDefaultTransition } from "./lib/protonPolicy";
 import { installY700FrameRateChoices } from "./lib/y700FrameRateChoices";
 import { registerSteamProfileLocalization } from "./lib/steamProfileLocalization";
@@ -42,6 +43,7 @@ function watchSideMenus(): () => void {
 
 export default definePlugin(() => {
   const unregisterGameSettingsShortcut = registerGameSettingsShortcut();
+  const stopWatchingPluginWrappers = watchPluginLaunchWrappers(getLaunchWrapperTokens, (window as any).DeckyBackend);
   // Reapply the saved Steam UI preference immediately; the compatibility sweep
   // below depends on installed games and must not delay or gate this.
   syncHomePower().catch((error) => {
@@ -146,6 +148,7 @@ export default definePlugin(() => {
         console.warn("[armada-control] home power restore failed", error);
       });
       unregisterLibraryWatcher();
+      stopWatchingPluginWrappers();
       disposeFrameRateChoices();
       disposeSystemInfo();
       unregisterProfileLocalization();

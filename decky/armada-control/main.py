@@ -10,6 +10,7 @@ from armada_control.config import (
     build_profiles_config,
 )
 from armada_control.display_orientation import get_display_orientation, set_display_orientation
+from armada_control.launch_plugins import launch_wrapper_tokens
 from armada_control.power import patch_power_config, save_power_config, save_power_profile
 from armada_control.rgb import get_rgb, set_rgb
 from armada_control.steam import compat_mapped_appids, compat_mappings, game_maintenance, installed_games
@@ -130,6 +131,9 @@ class Plugin:
 
     async def get_installed_games(self):
         return await asyncio.to_thread(installed_games)
+
+    async def get_launch_wrapper_tokens(self):
+        return await asyncio.to_thread(launch_wrapper_tokens)
 
     async def get_compat_mappings(self):
         return await asyncio.to_thread(compat_mappings)
