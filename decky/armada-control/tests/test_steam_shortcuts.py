@@ -139,5 +139,34 @@ class ShortcutTests(unittest.TestCase):
         )
 
 
+    def test_compat_mapping_comes_from_persisted_steam_config(self):
+        self.config.write_text(r'''
+"InstallConfigStore"
+{
+    "Software" { "Valve" { "Steam" {
+        "CompatToolMapping"
+        {
+            "0" { "name" "removed-default" }
+            "62" { "name" "removed-game-tool" "config" "{\"test\":\"https://host\"}" }
+            "63" { "name" "removed-game-tool" }
+        }
+    } } }
+    "OtherSection" { "CompatToolMapping" { "64" { "name" "unrelated" } } }
+}
+''', encoding="utf-8")
+        self.assertEqual(steam.compat_mappings(), {
+            "0": "removed-default", "62": "removed-game-tool", "63": "removed-game-tool",
+        })
+        self.assertEqual(steam.compat_mapped_appids("removed-game-tool"), ["62", "63"])
+        self.assertEqual(steam.compat_mapped_appids("removed-default"), [])
+
+    def test_missing_and_truncated_config_do_not_look_like_empty_mapping(self):
+        with self.assertRaises(FileNotFoundError):
+            steam.compat_mappings()
+        self.config.write_text('"InstallConfigStore" { "Software" { "Valve" { "Steam" {', encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "Incomplete Steam config"):
+            steam.compat_mappings()
+
+
 if __name__ == "__main__":
     unittest.main()

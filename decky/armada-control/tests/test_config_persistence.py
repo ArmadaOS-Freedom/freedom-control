@@ -18,6 +18,25 @@ with mock.patch.dict(sys.modules, {
     from armada_control import tweaks
 
 
+class CompatHistoryTests(unittest.TestCase):
+    def test_only_missing_state_is_a_fresh_install(self):
+        state = Path(self.enterContext(tempfile.TemporaryDirectory())) / "compat-applied.json"
+        self.enterContext(mock.patch.object(tweaks, "COMPAT_APPLIED_STATE", state))
+        write = self.enterContext(mock.patch.object(tweaks, "call"))
+        self.assertEqual(tweaks.load_compat_applied(), {"appids": [], "protonDefault": ""})
+        for damaged in ("{", "[]", '{"appids":"620"}', '{"appids":[],"protonDefault":null}'):
+            with self.subTest(damaged=damaged):
+                state.write_text(damaged, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    tweaks.load_compat_applied()
+                with self.assertRaises(ValueError):
+                    tweaks.save_compat_applied(["620"], "new-default")
+                write.assert_not_called()
+                self.assertEqual(state.read_text(encoding="utf-8"), damaged)
+        state.write_text('{"appids":[620]}', encoding="utf-8")
+        self.assertEqual(tweaks.load_compat_applied(), {"appids": ["620"], "protonDefault": ""})
+
+
 class PowerPersistenceTests(unittest.TestCase):
     def setUp(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))

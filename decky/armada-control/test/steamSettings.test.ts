@@ -5,6 +5,7 @@ import {
   getGlobalResolution,
   initializeGlobalResolution,
   resolutionOptions,
+  setAppResolution,
   setGlobalResolution,
 } from "../src/lib/steamSettings.ts";
 
@@ -175,6 +176,16 @@ test("getAppResolution uses appDetailsStore when direct missing", async () => {
   assert.equal(seen, 7);
 });
 
+test("getAppResolution reads cached details when requesting a refresh returns no details", async () => {
+  const { fake } = install();
+  fake.SteamClient = { Apps: {} };
+  fake.appDetailsStore = {
+    RequestAppDetails: (appid: number) => { assert.equal(appid, 7); },
+    GetAppDetails: (appid: number) => ({ strResolutionOverride: appid === 7 ? "960x432" : "" }),
+  };
+  assert.equal(await getAppResolution(7), "960x432");
+});
+
 test("getAppResolution falls back to Default", async () => {
   const { fake } = install();
   fake.SteamClient = { Apps: {} };
@@ -191,6 +202,54 @@ test("getGlobalResolution and setGlobalResolution round-trip", async () => {
   store.set(KEY, "960x540");
   assert.equal(getGlobalResolution(), "960x540");
   assert.equal(await setGlobalResolution("1920x1080"), "1920x1080");
+});
+
+test("app write history is isolated by game and yields to Steam after confirmation or timeout", async () => {
+  const { fake } = install();
+  const originalNow = Date.now;
+  let now = originalNow();
+  Date.now = () => now;
+  try {
+    const native = new Map([[1, "1280x720"], [2, "Native"]]);
+    fake.SteamClient = { Apps: {
+      GetResolutionOverrideForApp: async (appid: number) => native.get(appid),
+      SetAppResolutionOverride: async () => {},
+    } };
+    await setAppResolution(1, "1920x1080");
+    await setAppResolution(1, "960x432");
+    native.set(1, "1920x1080");
+    assert.equal(await getAppResolution(1), "960x432");
+    assert.equal(await getAppResolution(2), "Native");
+    native.set(1, "960x432");
+    assert.equal(await getAppResolution(1), "960x432");
+    native.set(1, "1920x1080");
+    assert.equal(await getAppResolution(1), "1920x1080");
+    await setAppResolution(1, "Default");
+    assert.equal(await getAppResolution(1), "Default");
+    now += 5000;
+    assert.equal(await getAppResolution(1), "1920x1080");
+  } finally {
+    Date.now = originalNow;
+  }
+});
+
+test("a late native read cannot invalidate a newer write; failed writes keep the previous intent", async () => {
+  const { fake } = install();
+  let finish!: (value: string) => void;
+  const stale = new Promise<string>(resolve => { finish = resolve; });
+  let calls = 0;
+  fake.SteamClient = { Apps: {
+    GetResolutionOverrideForApp: async () => ++calls === 1 ? stale : "Native",
+    SetAppResolutionOverride: async (_appid: number, value: string) => {
+      if (value === "1920x1080") throw Error("setter rejected");
+    },
+  } };
+  const read = getAppResolution(1);
+  await setAppResolution(1, "960x432");
+  finish("Default");
+  assert.equal(await read, "960x432");
+  await assert.rejects(setAppResolution(1, "1920x1080"), /setter rejected/);
+  assert.equal(await getAppResolution(1), "960x432");
 });
 
 test("initialize coalesces concurrent callers after readiness", async () => {

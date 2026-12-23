@@ -67,36 +67,45 @@ def _shortcut_games():
     return games
 
 
+_VDF_TOKEN = re.compile(r'\s+|//[^\n]*|"(?:[^"\\]|\\.)*"|[{}]|.')
+_STEAM_CONFIG_PATH = ["installconfigstore", "software", "valve", "steam"]
+
+
+def compat_mappings():
+    # Steam reports a pin to a removed tool as unset. Do not accept a partial config as empty.
+    text = CONFIG_VDF.read_text(encoding="utf-8-sig")
+    tokens = (m[0] for m in _VDF_TOKEN.finditer(text) if not m[0].isspace() and not m[0].startswith("//"))
+    mappings = {}
+    stack = []
+    steam_seen = False
+    for key in tokens:
+        if key == "}" and stack:
+            stack.pop()
+            continue
+        value = next(tokens, "")
+        if not key.startswith('"') or len(key) < 2:
+            raise ValueError("Invalid Steam config key")
+        name = key[1:-1].casefold()
+        if value == "{":
+            stack.append(name)
+            steam_seen |= stack == _STEAM_CONFIG_PATH
+        elif len(value) >= 2 and value.startswith('"') and stack:
+            if (stack[:-1] == [*_STEAM_CONFIG_PATH, "compattoolmapping"] and name == "name"
+                    and re.fullmatch(r"0|[1-9][0-9]{0,9}", stack[-1]) and int(stack[-1]) <= 0xffffffff):
+                tool = re.sub(r'\\(["\\])', r'\1', value[1:-1])
+                if tool:
+                    mappings[stack[-1]] = tool
+        else:
+            raise ValueError("Invalid Steam config value")
+    if stack or not steam_seen:
+        raise ValueError("Incomplete Steam config")
+    return mappings
+
+
 def compat_mapped_appids(tool_name):
-    # Steam reports an unresolvable tool as unset, so this is the only record of those pins.
     if not tool_name:
         return []
-    # A read failure must reach the caller: an empty result reads as "nothing is pinned".
-    lines = CONFIG_VDF.read_text(encoding="utf-8", errors="replace").splitlines()
-    appids = []
-    stack = []
-    pending = None
-    for line in lines:
-        text = line.strip()
-        if text == "{":
-            stack.append(pending)
-            pending = None
-            continue
-        if text == "}":
-            if stack:
-                stack.pop()
-            continue
-        parts = text.split('"')
-        if len(parts) >= 5:
-            appid = stack[-1] if stack else None
-            # "0" is the wildcard mapping, not a game.
-            if (parts[1] == "name" and parts[3] == tool_name and len(stack) >= 2
-                    and stack[-2] == "CompatToolMapping"
-                    and appid and appid.isdigit() and appid != "0"):
-                appids.append(appid)
-        elif len(parts) >= 3:
-            pending = parts[1]
-    return appids
+    return [appid for appid, tool in compat_mappings().items() if appid != "0" and tool == tool_name]
 
 
 def steamapps_dirs():
