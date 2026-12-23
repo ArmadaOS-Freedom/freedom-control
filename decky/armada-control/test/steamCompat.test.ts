@@ -6,6 +6,7 @@ import ts from "typescript";
 
 import * as protonPolicy from "../src/lib/protonPolicy.ts";
 import * as compatTools from "../src/lib/compatTools.ts";
+import { loadModule } from "./helpers/loadModule.ts";
 
 const experimental = "proton-experimental-arm64";
 const stable = "proton_11-arm64";
@@ -16,7 +17,28 @@ const compiled = ts.transpileModule(source, {
 
 function setup(tools = [experimental, stable]) {
   const details = new Map<number, any>();
-  const types = new Map<number, number>();
+  const overviews = new Map<number, any>();
+  const globalWrites: string[] = [];
+  let globalWriteAvailable = true;
+  const launchOptions = new Map<number, string>();
+  const appTools = new Map<number, string[]>();
+  const loops = new Set<() => void>();
+  const appStore = {
+    m_bIsInitialized: true,
+    get allApps() { return [...overviews.values()]; },
+    GetAppOverviewByAppID: (id: number) => overviews.get(id),
+  };
+  const window = {
+    setTimeout, clearTimeout,
+    setInterval: (callback: () => void, ms: number) => {
+      if (ms !== 2000) return setInterval(callback, ms);
+      loops.add(callback);
+      return callback;
+    },
+    clearInterval: (timer: any) => { if (!loops.delete(timer)) clearInterval(timer); },
+    appStore,
+  };
+  const library = loadModule("lib/steamLibrary.ts", {}, { window });
   const listeners = new Map<number, Set<(value: any) => void>>();
   const writes: Array<[number, string]> = [];
   const launchWrites: number[] = [];
@@ -26,17 +48,24 @@ function setup(tools = [experimental, stable]) {
     require: (id: string) => {
       if (id === "./protonPolicy") return protonPolicy;
       if (id === "./compatTools") return compatTools;
+      if (id === "./steamLibrary") return library;
       if (id === "./compatManager") return {
         getCompatManagerTools: async () => { throw new Error("Discovery unavailable"); },
       };
       throw new Error(`Unexpected import: ${id}`);
     },
     window: {
-      setTimeout, clearTimeout, setInterval, clearInterval,
-      appStore: { GetAppOverviewByAppID: (appid: number) => ({ app_type: types.get(appid) ?? 1 }) },
+      ...window,
       SteamClient: {
-        Settings: { GetGlobalCompatTools: async () => tools.map((name) => ({ name })) },
+        Settings: {
+          GetGlobalCompatTools: async () => tools.map((name) => ({ name })),
+          SpecifyGlobalCompatTool: async (name: string) => {
+            if (!globalWriteAvailable) throw new Error("Global mapping not ready");
+            globalWrites.push(name);
+          },
+        },
         Apps: {
+          GetAvailableCompatTools: async (appid: number) => (appTools.get(appid) || []).map(name => ({ name })),
           RegisterForAppDetails: (appid: number, callback: (value: any) => void) => {
             const callbacks = listeners.get(appid) || new Set();
             listeners.set(appid, callbacks);
@@ -51,17 +80,27 @@ function setup(tools = [experimental, stable]) {
             current.nCompatToolPriority = name ? 250 : 0;
             for (const callback of listeners.get(appid) || []) callback(current);
           },
-          SetAppLaunchOptions: async (appid: number) => { launchWrites.push(appid); },
+          SetAppLaunchOptions: async (appid: number, options: string) => {
+            launchWrites.push(appid);
+            launchOptions.set(appid, options);
+            details.get(appid).strLaunchOptions = options;
+          },
         },
       },
     },
   });
   function game(appid: number, tool = stable, priority = 0, type = 1) {
-    types.set(appid, type);
-    details.set(appid, { strCompatToolName: tool, nCompatToolPriority: priority });
-    return { appid: String(appid) };
+    const local = { installed: true };
+    overviews.set(appid, { appid, app_type: type, GetPerClientData: (client: string) => client === "local" ? local : undefined });
+    details.set(appid, { strCompatToolName: tool, nCompatToolPriority: priority, strLaunchOptions: "" });
+    return { appid: String(appid >>> 0), local };
   }
-  return { api: exports as typeof import("../src/lib/steamCompat.ts"), game, writes, launchWrites };
+  const idle = () => new Promise(resolve => setImmediate(resolve));
+  const tick = async () => { loops.forEach(callback => callback()); await idle(); };
+  const update = (id: number) => { for (const cb of listeners.get(id) || []) cb(details.get(id)); };
+  return { api: exports as typeof import("../src/lib/steamCompat.ts"), game, writes, launchWrites, launchOptions, globalWrites, appTools, library,
+    appStore, overviews, details, listeners, loops, idle, tick, update,
+    setGlobalWriteAvailable: (available: boolean) => { globalWriteAvailable = available; } };
 }
 
 test("global Follow Steam leaves new games and existing overrides alone, while adding the launch wrapper", async () => {
@@ -71,7 +110,7 @@ test("global Follow Steam leaves new games and existing overrides alone, while a
   assert.deepEqual(writes, []);
   assert.deepEqual(launchWrites.sort(), [1, 2, 3]);
   assert.deepEqual(Array.from(api.handledGameAppids()), ["1", "2", "3"]);
-  assert.equal(protonPolicy.factoryDefaultTransition(api.FOLLOW_STEAM_COMPAT, true, stable, experimental), null);
+  assert.equal(protonPolicy.factoryDefaultTransition(api.FOLLOW_STEAM_COMPAT, true, stable, [experimental], [{ id: experimental, label: experimental }]), null);
 });
 
 test("changing a named default to Follow Steam clears only matching game pins", async () => {
@@ -126,6 +165,7 @@ test("switching away from Follow Steam migrates handled Windows games and preser
   const games = [game(1), game(2, stable, 250), game(3, "steamlinuxruntime"), game(4, ""), game(5, stable, 0, 4)];
   api.configureCompatPolicy(api.FOLLOW_STEAM_COMPAT, false, games.map(g => g.appid), [experimental]);
   await api.migrateWindowsCompatTool(games.map(g => g.appid), api.FOLLOW_STEAM_COMPAT, experimental);
+  api.setWindowsCompatTool(experimental);
   assert.deepEqual(writes, [[1, experimental]]);
   api.setAutoApplyCompat(true);
   await api.sweepInstalledGames([...games, game(6)]);
@@ -180,4 +220,116 @@ test("turning off automatic defaults and migrating a global tool leave shortcut 
   assert.deepEqual(writes, []);
   assert.equal(api.compatSelection(await api.resolveCompatState("42"), api.FOLLOW_STEAM_COMPAT), experimental);
   assert.equal(api.compatSelection(await api.resolveCompatState("43"), api.FOLLOW_STEAM_COMPAT), "lepton");
+});
+
+test("library watcher waits for initialization and local installs; wraps live signed shortcuts without changing their tools", async t => {
+  const app = setup();
+  app.appStore.m_bIsInitialized = false;
+  app.api.configureCompatPolicy(experimental, true, [], [experimental]);
+  const pending = app.game(1);
+  pending.local.installed = false;
+  app.game(4, stable, 0, 4);
+  const off = app.api.registerLibraryWatcher(async () => ({ done: true }), () => {});
+  t.after(off);
+  await app.idle();
+  assert.deepEqual(app.launchWrites, []);
+  await assert.rejects(app.library.installedGames(), /unavailable/);
+  app.appStore.m_bIsInitialized = true;
+  await app.tick();
+  assert.deepEqual(app.launchWrites, []);
+  pending.local.installed = true;
+  const shortcut = -365966572;
+  app.game(shortcut, "lepton", 250, 1073741824);
+  // Native app details use the unsigned ID while overview lookup may use the signed ID.
+  app.details.set(shortcut >>> 0, app.details.get(shortcut));
+  app.details.get(shortcut).strLaunchOptions = 'ABC="x y" %command% --custom';
+  assert.deepEqual(Array.from(await app.library.installedGames(), (game: any) => game.appid), ["1", "3929000724"]);
+  await app.tick();
+  assert.deepEqual(app.launchWrites.sort((a, b) => a - b), [1, 3929000724]);
+  assert.equal(app.launchOptions.get(3929000724), 'ABC="x y" /usr/libexec/armada/armada-game-launch %command% --custom');
+  assert.deepEqual(app.writes, [[1, experimental]]);
+  await app.tick();
+  assert.equal(app.launchWrites.length, 2);
+  app.game(9);
+  await app.tick();
+  assert.equal(app.launchWrites.at(-1), 9);
+  assert.deepEqual(app.writes, [[1, experimental]]);
+  await app.tick();
+  assert.deepEqual(app.writes, [[1, experimental], [9, experimental]]);
+});
+
+test("dismount cancels pending detail bindings, ignores late callbacks and clears the library timer", async () => {
+  const app = setup();
+  app.game(1);
+  app.details.delete(1);
+  const off = app.api.registerLibraryWatcher(async () => ({ done: false }), () => {});
+  await app.idle();
+  const callback = [...app.listeners.get(1)!][0];
+  assert.ok(callback);
+  off();
+  assert.equal(app.loops.size, 0);
+  assert.equal(app.listeners.get(1)?.size, 0);
+  callback({ strLaunchOptions: "--late" });
+  await app.idle();
+  assert.deepEqual(app.launchWrites, []);
+});
+
+test("dangling pins are repaired only from persisted Windows mappings, retaining saved tool choices", async () => {
+  const app = setup();
+  const missing = "removed-proton";
+  for (const id of [1, 2, 3, 4, 5, 6, 7]) app.game(id, stable);
+  app.game(2, "lepton", 0, 1073741824);
+  app.game(3, stable, 250);
+  app.appTools.set(5, ["per-app-runtime"]);
+  app.api.configureCompatPolicy(missing, false, [], [experimental, stable], { 1: { steamCompatTool: missing } });
+  const pins = { "0": "removed-steam-default", "1": missing, "2": missing, "3": missing, "4": "lepton", "5": "per-app-runtime", "6": "steamlinuxruntime_soldier" };
+  const tools = [stable, experimental].map(id => ({ id, label: id }));
+  const managed = app.library.readLibrary().managed;
+  const active = () => true;
+  const track = () => () => {};
+  assert.equal(await app.api.reconcileToolPins(pins, tools, managed, active, track), true);
+  assert.deepEqual(app.globalWrites, [experimental]);
+  assert.deepEqual(app.writes, [[1, experimental]]);
+  await app.api.reconcileToolPins({ "1": experimental }, [...tools, { id: missing, label: missing }], managed, active, track);
+  assert.deepEqual(app.writes, [[1, experimental], [1, missing]]);
+});
+
+test("Follow Steam keeps a dangling pin until its own global mapping can be repaired", async () => {
+  const app = setup();
+  app.game(1);
+  app.game(2, stable, 250);
+  app.game(4, stable, 0, 4);
+  app.api.configureCompatPolicy(app.api.FOLLOW_STEAM_COMPAT, true, [], [experimental, stable]);
+  const pins = { "0": "removed-global", "1": "removed", "2": "removed", "4": "removed" };
+  const tools = [stable, experimental].map(id => ({ id, label: id }));
+  const managed = app.library.readLibrary().managed;
+  const active = () => true;
+  const track = () => () => {};
+  app.setGlobalWriteAvailable(false);
+  assert.equal(await app.api.reconcileToolPins(pins, tools, managed, active, track), false);
+  assert.deepEqual(app.writes, []);
+  app.setGlobalWriteAvailable(true);
+  assert.equal(await app.api.reconcileToolPins(pins, tools, managed, active, track), true);
+  assert.deepEqual(app.globalWrites, [experimental]);
+  assert.deepEqual(app.writes, [[1, ""]]);
+});
+
+test("a persisted pin stays untouched while startup discovery fails asynchronously", async t => {
+  const app = setup();
+  app.game(1);
+  app.api.configureCompatPolicy(experimental, true, [], [experimental]);
+  let reject!: (reason: Error) => void;
+  const waiting = new Promise((_resolve, fail) => { reject = fail; });
+  const off = app.api.registerLibraryWatcher(async () => {
+    await waiting;
+    return { done: true };
+  }, () => {});
+  t.after(off);
+  await app.idle();
+  await app.tick();
+  assert.deepEqual(app.writes, []);
+  reject(new Error("Steam config unreadable"));
+  await app.idle();
+  assert.deepEqual(app.launchWrites, [1]);
+  assert.deepEqual(app.writes, []);
 });

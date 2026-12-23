@@ -67,7 +67,7 @@ async function setup(options: {
       resolveProfileAppids: async (ids: string[]) => ids, resetCompatToolToDefault: async () => "follow",
       resetLaunchOptionsForGame: noop, resetAllGamePolicies: noop,
       markCompatHandled: () => {}, migrateWindowsCompatTool: noop,
-      setAutoApplyCompat: () => {}, setWindowsCompatTool: () => {}, specifyCompatTool: noop,
+      setAutoApplyCompat: () => {}, setGameCompatChoice: () => {}, setWindowsCompatTool: () => {}, specifyCompatTool: noop,
     },
   }, { window: fakeWindow });
   const initialConfig = {

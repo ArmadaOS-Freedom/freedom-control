@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   getAboutConfig, getDeviceConfig, getExperimentalConfig, getInitialConfig,
-  getInstalledGames, getProfilesConfig, patchTweaks, savePowerChanges,
+  getProfilesConfig, patchTweaks, savePowerChanges,
 } from "./backend";
 import { RgbLighting } from "./components/RgbLighting";
 import { TabNavigation } from "./components/TabNavigation";
@@ -18,6 +18,7 @@ import { tabIcons } from "./icons";
 import { waitForPendingSaves } from "./lib/configSaveQueue";
 import { onGameSettingsRequest } from "./lib/gameSettingsShortcut";
 import { currentGame } from "./lib/games";
+import { installedGames } from "./lib/steamLibrary";
 import { styles } from "./styles";
 import { Compatibility } from "./tabs/Compatibility";
 import { Fans } from "./tabs/Fans";
@@ -78,7 +79,7 @@ export function Content() {
   const power = useBackendState(getProfilesConfig, 0, !config || profilesReady || !profileTab, undefined, true, sectionReadOptions);
   const settings = useBackendState(readSettings, 0, !config || settingsReady || tab !== "Advanced", undefined, true, sectionReadOptions);
   const about = useBackendState(getAboutConfig, 0, !config || aboutReady || tab !== "About", undefined, true, sectionReadOptions);
-  const library = useBackendState(getInstalledGames, 0, !config || tab !== "Compatibility", root, tab === "Compatibility");
+  const library = useBackendState(installedGames, 2000, !config || tab !== "Compatibility", root, tab === "Compatibility");
 
   useEffect(() => {
     if (config || !startup.value) return;

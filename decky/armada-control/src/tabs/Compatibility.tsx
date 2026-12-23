@@ -41,6 +41,7 @@ import {
   resolveCompatState,
   resolveProfileAppids,
   setAutoApplyCompat,
+  setGameCompatChoice,
   setWindowsCompatTool,
   specifyCompatTool,
 } from "../lib/steamCompat";
@@ -469,6 +470,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
   const resetGame = async (appid: string) => {
     if (resettingGame || resettingAll) return;
     setResettingGame(true);
+    setGameCompatChoice(appid);
     setConfig((current) => {
       if (!current) return current;
       const next = clone(current);
@@ -533,6 +535,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     if (resettingAll || resettingGame) return;
     const selectedAppid = selectedAppidRef.current;
     setResettingAll(true);
+    for (const appid of Object.keys(tweaksRef.current.games)) setGameCompatChoice(appid);
     setConfig((current) => {
       if (!current) return current;
       const next = clone(current);
@@ -612,6 +615,11 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
   if (currentTool && currentTool !== USE_DEFAULT_COMPAT && currentTool !== FOLLOW_STEAM_COMPAT && !selectableTools.has(currentTool)) {
     selectableTools.set(currentTool, { id: currentTool, label: currentTool });
   }
+  const savedTool = game && !game.nonSteam && tweaks.games[game.appid]?.enabled !== false
+    ? tweaks.games[game.appid]?.steamCompatTool : undefined;
+  const missingTool = savedTool && savedTool !== USE_DEFAULT_COMPAT && savedTool !== FOLLOW_STEAM_COMPAT
+    && compatTools.length > 0 && !selectableTools.has(savedTool)
+    && (currentTool === FOLLOW_STEAM_COMPAT || currentTool === USE_DEFAULT_COMPAT);
   const perGameToolOptions = [
     ...(game?.nonSteam ? [] : [{ data: USE_DEFAULT_COMPAT, label: t("common.useDefault") }]),
     { data: FOLLOW_STEAM_COMPAT, label: t("compatibility.followSteam") },
@@ -626,14 +634,18 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       : selection === FOLLOW_STEAM_COMPAT
         ? ""
         : selection;
+    const previous = tweaksRef.current.games[game.appid]?.steamCompatTool;
+    if (!game.nonSteam) setGameCompatChoice(game.appid, selection);
     try {
       await specifyCompatTool(game.appid, target);
       if (!game.nonSteam) {
+        patchSettings({ steamCompatTool: selection === USE_DEFAULT_COMPAT ? undefined : selection });
         markCompatHandled(game.appid);
         persistHandledGames();
       }
-      setCurrentTool(selection);
+      if (selectedAppidRef.current === game.appid) setCurrentTool(selection);
     } catch (error) {
+      if (!game.nonSteam) setGameCompatChoice(game.appid, previous);
     }
   };
 
@@ -985,6 +997,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
         ) : (
           <>
             <SelectEdit label={t("compatibility.tool")} value={currentTool} options={perGameToolOptions} onChange={onSelectPerGameTool} />
+            {missingTool && <div className="armada-compat-note armada-note-error">{t("compatibility.missingTool", { tool: savedTool })}</div>}
             <GameResolutionEdit
               key={resolutionKey}
               value={resolution}

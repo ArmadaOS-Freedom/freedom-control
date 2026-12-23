@@ -12,7 +12,7 @@ from armada_control.config import (
 from armada_control.display_orientation import get_display_orientation, set_display_orientation
 from armada_control.power import patch_power_config, save_power_config, save_power_profile
 from armada_control.rgb import get_rgb, set_rgb
-from armada_control.steam import compat_mapped_appids, game_maintenance, installed_games
+from armada_control.steam import compat_mapped_appids, compat_mappings, game_maintenance, installed_games
 from armada_control.system import (
     bottom_screen_active,
     get_extreme_thermal_boost,
@@ -130,6 +130,9 @@ class Plugin:
 
     async def get_installed_games(self):
         return await asyncio.to_thread(installed_games)
+
+    async def get_compat_mappings(self):
+        return await asyncio.to_thread(compat_mappings)
 
     async def get_compat_mapped_appids(self, tool):
         return await asyncio.to_thread(compat_mapped_appids, tool)
