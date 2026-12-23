@@ -11,7 +11,7 @@ import {
 } from "@decky/ui";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import { getCompatMappedAppids, reapplyPerf, restartGameMode, saveCompatApplied } from "../backend";
+import { getCompatMappedAppids, restartGameMode, saveCompatApplied } from "../backend";
 import { ButtonRow, ControlRow, SelectEdit, SliderEdit, ToggleRow } from "../components/widgets";
 import { GameMaintenanceButton } from "../components/GameMaintenance";
 import { ArmadaModalRoot } from "../components/ArmadaModalRoot";
@@ -302,7 +302,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
   const [customGsCores, setCustomGsCores] = useState(false);
   const [coresDraft, setCoresDraft] = useState<string | null>(null);
   const [gsCoresDraft, setGsCoresDraft] = useState<string | null>(null);
-  const [reapplyStatus, setReapplyStatus] = useState("");
+  const [restartStatus, setRestartStatus] = useState("");
   const [switchingDefault, setSwitchingDefault] = useState(false);
   const [compatTools, setCompatTools] = useState<CompatTool[]>([]);
   const [perGameTools, setPerGameTools] = useState<CompatTool[]>([]);
@@ -373,8 +373,8 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     setCustomGsCores(false);
     setCoresDraft(null);
     setGsCoresDraft(null);
-    setReapplyStatus("");
-  }, [game?.appid]);
+    setRestartStatus("");
+  }, [target]);
   useEffect(() => {
     let cancelled = false;
     getProtonTools().then((tools) => {
@@ -728,9 +728,13 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
   ];
   const hasGamePerfOverrides = !editingDefault
     && PERF_KEYS.some((key) => Object.prototype.hasOwnProperty.call(gameSettings, key));
-  const resetGamePerformance = () => patchSettings(
-    Object.fromEntries(PERF_KEYS.map((key) => [key, undefined])),
-  );
+  const resetGamePerformance = () => {
+    setCustomCores(false);
+    setCustomGsCores(false);
+    setCoresDraft(null);
+    setGsCoresDraft(null);
+    patchSettings(Object.fromEntries(PERF_KEYS.map((key) => [key, undefined])));
+  };
   // env merges per-entry; unchecking a default var stores a null tombstone
   const ownEnv = ((editingDefault ? tweaks.global.env : gameSettings.env) || {}) as Record<string, string | null>;
   const globalEnv = ((!editingDefault && tweaks.global.env) || {}) as Record<string, string>;
@@ -764,25 +768,13 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       />,
     );
   };
-  const runningSelectedGame = !!game?.appid && game.appid === runtimeGame?.appid;
-  const onReapply = async () => {
-    setReapplyStatus(t("common.applying"));
-    try {
-      // flush the debounce: the daemon re-reads the on-disk tweaks
-      await flushTweaks();
-      await reapplyPerf();
-      setReapplyStatus(t("compatibility.appliedToRunningGame"));
-    } catch (error) {
-      setReapplyStatus(String(error));
-    }
-  };
   const restartWithTweaks = async () => {
-    setReapplyStatus(t("compatibility.restartingGameMode"));
+    setRestartStatus(t("compatibility.restartingGameMode"));
     try {
       await flushTweaks();
       await restartGameMode();
     } catch (error) {
-      setReapplyStatus(t("compatibility.restartError", { error: String(error) }));
+      setRestartStatus(t("compatibility.restartError", { error: String(error) }));
     }
   };
   const setGamescopeVulkanRealtime = (on: boolean) => {
@@ -800,6 +792,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
   };
   const perfControls = (
     <>
+      <div className="armada-compat-note">{t("compatibility.livePerformanceNotice")}</div>
       <div className="armada-subheader">{t("compatibility.game")}</div>
       <SelectEdit label={t("compatibility.cpuCores")} value={coresIsCustom ? "custom" : coresValue} options={coreOptions} onChange={onSelectCores} />
       {coresIsCustom ? (
@@ -837,6 +830,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
             return;
           }
           setCustomGsCores(false);
+          setGsCoresDraft(null);
           patchSettings({ gamescopeCores: id || undefined });
         }}
       />
@@ -874,12 +868,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
           {t("compatibility.resetPerformance")}
         </ButtonRow>
       ) : null}
-      {runningSelectedGame ? (
-        <ButtonRow layout="below" onClick={() => { void onReapply(); }}>
-          {t("compatibility.reapplyRunningGame")}
-        </ButtonRow>
-      ) : null}
-      {reapplyStatus ? <Field label={t("common.status")} description={reapplyStatus} /> : null}
+      {restartStatus ? <Field label={t("common.status")} description={restartStatus} /> : null}
     </>
   );
   const inheritedEnvEntries = Object.entries(globalEnv).filter(([key]) => typeof ownEnv[key] !== "string");

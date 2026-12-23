@@ -144,7 +144,8 @@ export const getExperimentalConfig = async () => ({});
 export const getDeviceConfig = async () => ({});
 export const getAboutConfig = async () => ({});
 export const savePowerChanges = async () => {};
-export const patchTweaks = async () => {};`,
+export const patchTweaks = async () => {};
+export const reapplyPerf = async () => {};`,
   "./components/RgbLighting": `export const RgbLighting = "RgbLighting";`,
   "./components/TabNavigation": `export const TabNavigation = "TabNavigation";`,
   "./components/widgets": `export const ButtonRow = "ButtonRow";`,
@@ -161,6 +162,7 @@ export function useConfigState() {
   "./lib/configSaveQueue": `export const waitForPendingSaves = async () => {};`,
   "./lib/gameSettingsShortcut": `export const onGameSettingsRequest = () => () => {};`,
   "./lib/games": `export const currentGame = () => null;`,
+  "./lib/livePerformanceAutosave": `export const saveTweaksWithLivePerformance = ({ save, changes }) => save(changes);`,
   "./lib/steamLibrary": `export const installedGames = async () => [];`,
   "./styles": `export const styles = "";`,
   "./tabs/Compatibility": `export const Compatibility = "Compatibility";`,
