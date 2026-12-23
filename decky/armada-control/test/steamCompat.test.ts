@@ -6,6 +6,7 @@ import ts from "typescript";
 
 import * as protonPolicy from "../src/lib/protonPolicy.ts";
 import * as compatTools from "../src/lib/compatTools.ts";
+import * as steamSettingWrites from "../src/lib/steamSettingWrites.ts";
 import { loadModule } from "./helpers/loadModule.ts";
 
 const experimental = "proton-experimental-arm64";
@@ -39,8 +40,10 @@ function setup(tools = [experimental, stable]) {
     appStore,
   };
   const library = loadModule("lib/steamLibrary.ts", {}, { window });
+  const pluginWrappers = loadModule("lib/pluginLaunchWrappers.ts", {});
   const listeners = new Map<number, Set<(value: any) => void>>();
   const writes: Array<[number, string]> = [];
+  let lagWrites = false;
   const launchWrites: number[] = [];
   const exports: any = {};
   runInNewContext(compiled, {
@@ -49,6 +52,8 @@ function setup(tools = [experimental, stable]) {
       if (id === "./protonPolicy") return protonPolicy;
       if (id === "./compatTools") return compatTools;
       if (id === "./steamLibrary") return library;
+      if (id === "./steamSettingWrites") return steamSettingWrites;
+      if (id === "./pluginLaunchWrappers") return pluginWrappers;
       if (id === "./compatManager") return {
         getCompatManagerTools: async () => { throw new Error("Discovery unavailable"); },
       };
@@ -56,6 +61,7 @@ function setup(tools = [experimental, stable]) {
     },
     window: {
       ...window,
+      appDetailsStore: { GetAppDetails: (id: number) => details.get(id) },
       SteamClient: {
         Settings: {
           GetGlobalCompatTools: async () => tools.map((name) => ({ name })),
@@ -75,6 +81,7 @@ function setup(tools = [experimental, stable]) {
           },
           SpecifyCompatTool: async (appid: number, name: string) => {
             writes.push([appid, name]);
+            if (lagWrites) return;
             const current = details.get(appid);
             current.strCompatToolName = name || stable;
             current.nCompatToolPriority = name ? 250 : 0;
@@ -98,10 +105,28 @@ function setup(tools = [experimental, stable]) {
   const idle = () => new Promise(resolve => setImmediate(resolve));
   const tick = async () => { loops.forEach(callback => callback()); await idle(); };
   const update = (id: number) => { for (const cb of listeners.get(id) || []) cb(details.get(id)); };
-  return { api: exports as typeof import("../src/lib/steamCompat.ts"), game, writes, launchWrites, launchOptions, globalWrites, appTools, library,
+  return { api: exports as typeof import("../src/lib/steamCompat.ts"), game, writes, launchWrites, launchOptions, globalWrites, appTools, library, pluginWrappers,
     appStore, overviews, details, listeners, loops, idle, tick, update,
+    lagWrites: () => { lagWrites = true; },
     setGlobalWriteAvailable: (available: boolean) => { globalWriteAvailable = available; } };
 }
+
+test("consecutive Proton writes mask old snapshots but accept an external pin", async () => {
+  const { api, game, details, lagWrites } = setup();
+  game(1, stable, 250);
+  lagWrites();
+  const first = api.specifyCompatTool("1", experimental);
+  const second = api.specifyCompatTool("1", api.FOLLOW_STEAM_COMPAT);
+  await Promise.all([first, second]);
+  const selection = async () => api.compatSelection(await api.resolveCompatState("1"));
+  assert.equal(await selection(), api.FOLLOW_STEAM_COMPAT);
+  details.get(1).strCompatToolName = experimental;
+  assert.equal(await selection(), api.FOLLOW_STEAM_COMPAT);
+  details.get(1).strCompatToolName = "external-proton";
+  assert.equal(await selection(), "external-proton");
+  details.get(1).strCompatToolName = experimental;
+  assert.equal(await selection(), experimental);
+});
 
 test("global Follow Steam leaves new games and existing overrides alone, while adding the launch wrapper", async () => {
   const { api, game, writes, launchWrites } = setup();
@@ -312,6 +337,24 @@ test("Follow Steam keeps a dangling pin until its own global mapping can be repa
   assert.equal(await app.api.reconcileToolPins(pins, tools, managed, active, track), true);
   assert.deepEqual(app.globalWrites, [experimental]);
   assert.deepEqual(app.writes, [[1, ""]]);
+});
+
+test("a newly declared Decky wrapper is removed from an already checked game's options", async t => {
+  const app = setup();
+  const wrapper = "/usr/libexec/armada/armada-game-launch";
+  app.game(1);
+  app.details.get(1).strLaunchOptions = '~/.lsfg %command% --label="a b"';
+  const stop = app.api.registerLibraryWatcher(async () => ({ done: true }), () => {});
+  t.after(stop);
+  await app.idle();
+  assert.equal(app.launchOptions.get(1), `~/.lsfg ${wrapper} %command% --label="a b"`);
+  app.pluginWrappers.setPluginLaunchWrappers(["~/.lsfg"]);
+  await app.tick();
+  assert.equal(app.launchOptions.get(1), `${wrapper} %command% --label="a b"`);
+  const writes = app.launchWrites.length;
+  app.pluginWrappers.setPluginLaunchWrappers(["~/.lsfg"]);
+  await app.tick();
+  assert.equal(app.launchWrites.length, writes);
 });
 
 test("a persisted pin stays untouched while startup discovery fails asynchronously", async t => {

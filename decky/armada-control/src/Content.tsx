@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import {
   getAboutConfig, getDeviceConfig, getExperimentalConfig, getInitialConfig,
-  getProfilesConfig, patchTweaks, savePowerChanges,
+  getProfilesConfig, patchTweaks, reapplyPerf, savePowerChanges,
 } from "./backend";
 import { RgbLighting } from "./components/RgbLighting";
 import { TabNavigation } from "./components/TabNavigation";
@@ -18,6 +18,7 @@ import { tabIcons } from "./icons";
 import { waitForPendingSaves } from "./lib/configSaveQueue";
 import { onGameSettingsRequest } from "./lib/gameSettingsShortcut";
 import { currentGame } from "./lib/games";
+import { saveTweaksWithLivePerformance } from "./lib/livePerformanceAutosave";
 import { installedGames } from "./lib/steamLibrary";
 import { styles } from "./styles";
 import { Compatibility } from "./tabs/Compatibility";
@@ -29,7 +30,7 @@ import type { Locale as TfLocale } from "./tf/i18n";
 import { tfText } from "./tf/tf_i18n";
 import { TouchContent } from "./touch/TouchContent";
 import type { Language as TouchLanguage } from "./touch/i18n";
-import type { Config, GameRef, PanelConfig } from "./types";
+import type { Config, GameRef, PanelConfig, Tweaks } from "./types";
 
 const readStartup = async () => {
   await waitForPendingSaves();
@@ -60,6 +61,7 @@ export function Content() {
   const touchLocale: TouchLanguage = locale === "zh-CN" ? "zh" : "en";
   const [tab, setTab] = useState("Compatibility");
   const { config, current: configRef, setConfig } = useConfigState<PanelConfig>();
+  const persistedTweaks = useRef<Tweaks | undefined>(undefined);
   const [gameBack, setGameBack] = useState<(() => void) | null>(null);
   const onGameBackChange = useCallback((handler: (() => void) | null) => setGameBack(() => handler), []);
   const [requestedGame, setRequestedGame] = useState<GameRef | null>(null);
@@ -83,6 +85,7 @@ export function Content() {
 
   useEffect(() => {
     if (config || !startup.value) return;
+    persistedTweaks.current = startup.value.tweaks;
     setConfig({ ...startup.value, game: currentGame() });
   }, [startup.value, !!config]);
 
@@ -125,7 +128,22 @@ export function Content() {
     onError: reportSaveError,
   });
   const saveTweaks = useDebouncedSave({
-    save: async (changes) => (await patchTweaks(changes)).tweaks,
+    // Keep the disk write and the live action in one serialized autosave batch.
+    save: async (changes) => {
+      const tweaks = await saveTweaksWithLivePerformance({
+        before: persistedTweaks.current,
+        changes,
+        save: async (batch) => (await patchTweaks(batch)).tweaks,
+        runningAppid: () => currentGame()?.appid,
+        reapply: reapplyPerf,
+        onLiveError: (error) => toaster.toast({
+          title: t("options.performance"),
+          body: t("compatibility.applyRunningGameError", { error: String(error) }),
+        }),
+      });
+      persistedTweaks.current = tweaks;
+      return tweaks;
+    },
     applySaved: (tweaks) => setConfig((current) => current && { ...current, tweaks }),
     onError: reportSaveError,
   });

@@ -4,6 +4,8 @@ import {
 } from "./protonPolicy";
 import { readCompatTools } from "./compatTools";
 import { getCompatManagerTools } from "./compatManager";
+import { SteamSettingWrites } from "./steamSettingWrites";
+import { pluginWrapperRevision, stripPluginLaunchWrappers } from "./pluginLaunchWrappers";
 import { isManagedType, localGameById, readLibrary, STEAM_SHORTCUT_APP_TYPE } from "./steamLibrary";
 export { isManagedType, STEAM_SHORTCUT_APP_TYPE } from "./steamLibrary";
 export {
@@ -150,13 +152,23 @@ function appDetails(appid: string): any {
   }
 }
 
+// Steam can report its automatic choice after a pin is cleared. Compare the
+// explicit mapping rather than the name of the automatically selected tool.
+const nativeCompatTool = (details: any): string | undefined => typeof details?.strCompatToolName === "string"
+  ? (Number(details.nCompatToolPriority || 0) >= 250 ? details.strCompatToolName : "") : undefined;
+const compatWrites = new SteamSettingWrites<string, string>();
+
 export async function resolveCompatState(appid: string): Promise<CompatState | null> {
-  const details = await resolveDetails(appid);
-  if (!details) return null;
-  return {
-    tool: String(details.strCompatToolName || ""),
-    priority: Number(details.nCompatToolPriority || 0),
-  };
+  let details: any;
+  const tool = await compatWrites.readAsync(appid, async () => {
+    const cached = appDetails(appid);
+    details = nativeCompatTool(cached) !== undefined ? cached : await resolveDetails(appid);
+    return nativeCompatTool(details);
+  });
+  if (tool === undefined) return null;
+  const priority = Number(details?.nCompatToolPriority || 0);
+  if (tool) return { tool, priority: tool === nativeCompatTool(details) ? priority : 250 };
+  return { tool: String(details?.strCompatToolName || ""), priority: priority >= 250 ? 0 : priority };
 }
 
 export function compatSelection(state: CompatState | null, defaultTool?: string): string {
@@ -167,7 +179,9 @@ export function compatSelection(state: CompatState | null, defaultTool?: string)
 export async function specifyCompatTool(appid: string, toolName: string): Promise<void> {
   const store = apps();
   if (!store?.SpecifyCompatTool) throw new Error("Steam compatibility settings are unavailable");
-  await store.SpecifyCompatTool(Number(appid), toolName === FOLLOW_STEAM_COMPAT ? "" : toolName);
+  const tool = toolName === FOLLOW_STEAM_COMPAT ? "" : toolName;
+  await compatWrites.write(appid, tool, () => nativeCompatTool(appDetails(appid)),
+    () => store.SpecifyCompatTool(Number(appid), tool));
 }
 
 const delay = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
@@ -194,8 +208,10 @@ export function wrapLaunchOptions(current: string): string | null {
   }
   const command = opts.indexOf(COMMAND_TOKEN);
   if (command === -1) return opts.includes(LAUNCH_WRAPPER) ? null : `${DEFAULT_LAUNCH_OPTIONS} ${opts}`;
-  const prefix = opts.slice(0, command);
-  if (prefix.includes(LAUNCH_WRAPPER) || (prefix && !/[\s("';&|]$/.test(prefix))) return null;
+  const original = opts.slice(0, command);
+  const prefix = stripPluginLaunchWrappers(original);
+  if (prefix.includes(LAUNCH_WRAPPER)) return prefix === original ? null : prefix + opts.slice(command);
+  if (prefix && !/[\s("';&|]$/.test(prefix)) return null;
   return prefix + DEFAULT_LAUNCH_OPTIONS + opts.slice(command + COMMAND_TOKEN.length);
 }
 
@@ -634,6 +650,7 @@ export function registerLibraryWatcher(onStartup: Startup, onHandledChange: () =
   let pins: Record<string, string> | undefined;
   let previous: Set<string> | undefined;
   let startupLibrary: Set<string> | undefined;
+  let wrapperRevision = pluginWrapperRevision();
   const active = () => !stopped;
   const track: TrackBinding = (cancel) => {
     if (stopped) cancel();
@@ -646,6 +663,11 @@ export function registerLibraryWatcher(onStartup: Startup, onHandledChange: () =
     const before = handledAppids.size;
     try {
       const { games, complete, managed } = readLibrary();
+      const nextWrapperRevision = pluginWrapperRevision();
+      if (nextWrapperRevision !== wrapperRevision) {
+        wrapperRevision = nextWrapperRevision;
+        wrapped.clear();
+      }
       if (complete) {
         const present = new Set(games.map(({ appid }) => appid));
         for (const id of wrapped) if (!present.has(id)) wrapped.delete(id);

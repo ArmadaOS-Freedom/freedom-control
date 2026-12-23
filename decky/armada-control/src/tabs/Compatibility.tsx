@@ -11,7 +11,7 @@ import {
 } from "@decky/ui";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import { getCompatMappedAppids, reapplyPerf, restartGameMode, saveCompatApplied } from "../backend";
+import { getCompatMappedAppids, restartGameMode, saveCompatApplied } from "../backend";
 import { ButtonRow, ControlRow, SelectEdit, SliderEdit, ToggleRow } from "../components/widgets";
 import { GameMaintenanceButton } from "../components/GameMaintenance";
 import { ArmadaModalRoot } from "../components/ArmadaModalRoot";
@@ -20,7 +20,7 @@ import type { NavigationHandle } from "../components/SteamNavigation";
 import type { BackendState } from "../hooks/useBackendState";
 import { getCurrentLocale, t, translateLabel } from "../i18n";
 import { findPreset, localized, resolveEnvValues } from "../lib/envPresets";
-import { getAppResolution, getGlobalResolution, initializeGlobalResolution, setGlobalResolution } from "../lib/steamSettings";
+import { getAppResolution, getGlobalResolution, initializeGlobalResolution, setAppResolution, setGlobalResolution } from "../lib/steamSettings";
 import { GameResolutionEdit } from "../components/GameResolutionEdit";
 import { clone } from "../lib/util";
 import { normalizeSchedulerSelection } from "../lib/schedulerSelection";
@@ -291,6 +291,11 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
   const [defaultResolution, setDefaultResolution] = useState(getGlobalResolution);
   const [initializingResolution, setInitializingResolution] = useState(true);
   const [resolutionMessage, setResolutionMessage] = useState("");
+  const resolutionWrites = useRef(new Map<number, { value: string }>());
+  const defaultResolutionWrite = useRef<object | null>(null);
+  const toolWrites = useRef(new Map<string, object>());
+  const steamSettingsRevision = useRef(0);
+  const resettingSteamSettings = useRef(false);
   const [resettingGame, setResettingGame] = useState(false);
   const [resettingAll, setResettingAll] = useState(false);
   const [customSelected, setCustomSelected] = useState(false);
@@ -302,7 +307,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
   const [customGsCores, setCustomGsCores] = useState(false);
   const [coresDraft, setCoresDraft] = useState<string | null>(null);
   const [gsCoresDraft, setGsCoresDraft] = useState<string | null>(null);
-  const [reapplyStatus, setReapplyStatus] = useState("");
+  const [restartStatus, setRestartStatus] = useState("");
   const [switchingDefault, setSwitchingDefault] = useState(false);
   const [compatTools, setCompatTools] = useState<CompatTool[]>([]);
   const [perGameTools, setPerGameTools] = useState<CompatTool[]>([]);
@@ -350,19 +355,29 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
         setResolutionMessage("");
         return;
       }
+      const id = Number(game.appid);
+      const written = resolutionWrites.current.get(id);
+      if (written) {
+        setResolution(written.value);
+        setResolutionMessage("");
+        setLoadedResolutionKey(resolutionKey);
+        return;
+      }
+      const revision = steamSettingsRevision.current;
+      const active = () => !cancelled && revision === steamSettingsRevision.current && !resolutionWrites.current.has(id);
       try {
-        const current = await getAppResolution(Number(game.appid));
-        if (!cancelled) {
+        const current = await getAppResolution(id);
+        if (active()) {
           setResolution(current || "Default");
           setResolutionMessage("");
         }
       } catch {
-        if (!cancelled) setResolutionMessage(t("compatibility.resolutionUnavailable"));
+        if (active()) setResolutionMessage(t("compatibility.resolutionUnavailable"));
       } finally {
         if (!cancelled) setLoadedResolutionKey(resolutionKey);
       }
     }
-    loadResolution();
+    void loadResolution();
     return () => {
       cancelled = true;
     };
@@ -373,8 +388,8 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     setCustomGsCores(false);
     setCoresDraft(null);
     setGsCoresDraft(null);
-    setReapplyStatus("");
-  }, [game?.appid]);
+    setRestartStatus("");
+  }, [target]);
   useEffect(() => {
     let cancelled = false;
     getProtonTools().then((tools) => {
@@ -385,49 +400,15 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     };
   }, []);
   useEffect(() => {
-    if (!game?.appid) {
-      setCurrentTool("");
-      setPerGameTools([]);
-      return;
-    }
-    const appid = game.appid;
+    setCurrentTool("");
+    setPerGameTools([]);
+    if (!game?.appid) return;
     let cancelled = false;
-    setCurrentTool(FOLLOW_STEAM_COMPAT);
-    resolveCompatState(appid).then((state) => {
-      if (!cancelled) setCurrentTool(compatSelection(state, pickerDefault));
-    });
-    getAppCompatTools(appid).then((tools) => {
+    getAppCompatTools(game.appid).then((tools) => {
       if (!cancelled) setPerGameTools(tools);
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [game?.appid, pickerDefault]);
-  useEffect(() => {
-    if (!apps?.RegisterForAppOverviewChanges) return;
-    let cancelled = false;
-    let timer: number | undefined;
-    const handle = apps.RegisterForAppOverviewChanges(() => {
-      const appid = selectedAppidRef.current;
-      if (!appid || cancelled) return;
-      if (timer !== undefined) window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        resolveCompatState(appid).then((state) => {
-          if (!cancelled && selectedAppidRef.current === appid) {
-            setCurrentTool(compatSelection(state, pickerDefaultRef.current));
-          }
-        }).catch(() => {});
-      }, 250);
-    });
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-      try {
-        handle?.unregister?.();
-      } catch (error) {
-      }
-    };
-  }, [apps]);
+    return () => { cancelled = true; };
+  }, [game?.appid]);
   useEffect(() => {
     let cancelled = false;
     initializeGlobalResolution()
@@ -467,8 +448,96 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       return next;
     });
   };
+  const syncSteamTool = useRef<(state: Awaited<ReturnType<typeof resolveCompatState>>) => void>(() => {});
+  const observedSteamTools = useRef(new Map<string, string>());
+  syncSteamTool.current = (state) => {
+    if (!state || !game) return;
+    const settings = tweaksRef.current.games[game.appid];
+    const saved = settings?.steamCompatTool;
+    const actual = compatSelection(state, pickerDefaultRef.current);
+    const pin = state.priority >= 250 ? state.tool : "";
+    const previous = observedSteamTools.current.get(game.appid);
+    observedSteamTools.current.set(game.appid, pin);
+    const savedTool = saved && saved !== FOLLOW_STEAM_COMPAT && saved !== USE_DEFAULT_COMPAT;
+    // A missing tool can read as the Freedom fallback or as no pin. Until we
+    // know otherwise, keep the saved choice for repair when it is reinstalled.
+    const preserveRepairChoice = savedTool && (actual === FOLLOW_STEAM_COMPAT || actual === USE_DEFAULT_COMPAT)
+      && ![...compatTools, ...perGameTools].some((tool) => tool.id === saved);
+    const selection = pin && pin === saved ? saved
+      : actual === USE_DEFAULT_COMPAT && saved && saved !== USE_DEFAULT_COMPAT ? state.tool : actual;
+    setCurrentTool(preserveRepairChoice ? actual : selection);
+    const next = selection === USE_DEFAULT_COMPAT ? undefined : selection;
+    // No initial pin on a profile that has never chosen a tool is not an edit.
+    if (game.nonSteam || !settings || settings.enabled === false || preserveRepairChoice || saved === next
+      || (!previous && saved === undefined && selection === FOLLOW_STEAM_COMPAT)) return;
+    setGameCompatChoice(game.appid, next);
+    markCompatHandled(game.appid);
+    persistHandledGames();
+    patchSettings({ steamCompatTool: next });
+  };
+  useEffect(() => {
+    if (target === "library") return;
+    const appid = game?.appid;
+    const id = Number(appid);
+    let cancelled = false;
+    let readingTool = false;
+    let readingResolution = false;
+    let toolRefreshPending = false;
+    const active = () => !cancelled && !resettingSteamSettings.current;
+    const refreshTool = async () => {
+      if (!appid || !active() || toolWrites.current.has(appid)) return;
+      if (readingTool) { toolRefreshPending = true; return; }
+      readingTool = true;
+      const revision = steamSettingsRevision.current;
+      try {
+        const state = await resolveCompatState(appid);
+        if (active() && revision === steamSettingsRevision.current && selectedAppidRef.current === appid) syncSteamTool.current(state);
+      } catch {
+        // Keep the last known selection when Steam can't read it.
+      } finally {
+        readingTool = false;
+        if (toolRefreshPending) { toolRefreshPending = false; void refreshTool(); }
+      }
+    };
+    const refreshResolution = async () => {
+      if (!active()) return;
+      if (!appid) {
+        if (!initializingResolution && !defaultResolutionWrite.current) setDefaultResolution(getGlobalResolution());
+        return;
+      }
+      if (readingResolution || loadedResolutionKey !== resolutionKey || resolutionWrites.current.has(id)) return;
+      readingResolution = true;
+      const revision = steamSettingsRevision.current;
+      try {
+        const value = await getAppResolution(id);
+        if (active() && revision === steamSettingsRevision.current && selectedAppidRef.current === appid) setResolution(value);
+      } catch {
+        // Keep the last known resolution on a background refresh failure.
+      } finally {
+        readingResolution = false;
+      }
+    };
+    // Steam does not expose a change event for every resolution setter.
+    const refresh = () => { void refreshTool(); void refreshResolution(); };
+    if (appid) void refreshTool();
+    else void refreshResolution();
+    const timer = window.setInterval(refresh, 5000);
+    // Defer so an immediate registration callback can use the populated cache.
+    const details = appid && apps?.RegisterForAppDetails?.(id, (details: unknown) => {
+      if (details) void Promise.resolve().then(refreshTool);
+    });
+    const overview = appid && apps?.RegisterForAppOverviewChanges?.(refresh);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      if (details) details.unregister?.();
+      if (overview) overview.unregister?.();
+    };
+  }, [apps, target, game?.appid, pickerDefault, initializingResolution, loadedResolutionKey, resolutionKey]);
   const resetGame = async (appid: string) => {
-    if (resettingGame || resettingAll) return;
+    if (resettingSteamSettings.current) return;
+    resettingSteamSettings.current = true;
+    steamSettingsRevision.current++;
     setResettingGame(true);
     setGameCompatChoice(appid);
     setConfig((current) => {
@@ -480,6 +549,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     try {
       try {
         const tool = await resetCompatToolToDefault(appid, await pinnedToMissingTool());
+        observedSteamTools.current.set(appid, tool === FOLLOW_STEAM_COMPAT ? "" : tool);
         if (selectedAppidRef.current === appid) {
           setCurrentTool(tool && tool === pickerDefaultRef.current ? USE_DEFAULT_COMPAT : tool || FOLLOW_STEAM_COMPAT);
         }
@@ -489,7 +559,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       await resetLaunchOptionsForGame(appid);
       if (apps?.SetAppResolutionOverride) {
         try {
-          await apps.SetAppResolutionOverride(Number(appid), "Default");
+          await setAppResolution(Number(appid), "Default");
           if (selectedAppidRef.current === appid) {
             setResolution("Default");
             setResolutionMessage("");
@@ -499,6 +569,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
         }
       }
     } finally {
+      resettingSteamSettings.current = false;
       setResettingGame(false);
     }
   };
@@ -508,31 +579,54 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       setResolutionMessage(t("compatibility.resolutionUnavailable"));
       return false;
     }
+    if (resettingSteamSettings.current) return false;
+    const id = Number(appid);
+    const request = { value };
+    steamSettingsRevision.current++;
+    resolutionWrites.current.set(id, request);
+    const latest = () => resolutionWrites.current.get(id) === request;
+    const visible = () => latest() && selectedAppidRef.current === appid && !resettingSteamSettings.current;
+    setResolutionMessage("");
     try {
-      await apps.SetAppResolutionOverride(Number(appid), value);
-      if (selectedAppidRef.current === appid) {
-        setResolution(value);
-        setResolutionMessage("");
-      }
+      await setAppResolution(id, value);
+      if (visible()) setResolution(value);
       return true;
     } catch (error) {
-      if (selectedAppidRef.current === appid) setResolutionMessage(t("compatibility.setResolutionError"));
+      const saved = await getAppResolution(id).catch(() => undefined);
+      if (visible()) {
+        if (saved !== undefined) setResolution(saved);
+        setResolutionMessage(t("compatibility.setResolutionError"));
+      }
       return false;
+    } finally {
+      if (latest()) {
+        steamSettingsRevision.current++;
+        resolutionWrites.current.delete(id);
+      }
     }
   };
   const setSteamDefaultResolution = async (value: string): Promise<boolean> => {
+    const request = {};
+    defaultResolutionWrite.current = request;
+    setResolutionMessage("");
     try {
       const applied = await setGlobalResolution(value);
-      setResolutionMessage("");
-      setDefaultResolution(applied || "Default");
+      if (defaultResolutionWrite.current === request) setDefaultResolution(applied);
       return true;
     } catch (error) {
-      setResolutionMessage(t("compatibility.setDefaultResolutionError"));
+      if (defaultResolutionWrite.current === request) {
+        setDefaultResolution(getGlobalResolution());
+        if (!selectedAppidRef.current) setResolutionMessage(t("compatibility.setDefaultResolutionError"));
+      }
       return false;
+    } finally {
+      if (defaultResolutionWrite.current === request) defaultResolutionWrite.current = null;
     }
   };
   const resetAllGames = async () => {
-    if (resettingAll || resettingGame) return;
+    if (resettingSteamSettings.current) return;
+    resettingSteamSettings.current = true;
+    steamSettingsRevision.current++;
     const selectedAppid = selectedAppidRef.current;
     setResettingAll(true);
     for (const appid of Object.keys(tweaksRef.current.games)) setGameCompatChoice(appid);
@@ -551,7 +645,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
           const appid = gameAppids[nextResolution++];
           if (!apps?.SetAppResolutionOverride) continue;
           try {
-            await apps.SetAppResolutionOverride(Number(appid), "Default");
+            await setAppResolution(Number(appid), "Default");
           } catch (error) {
           }
         }
@@ -565,10 +659,12 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       setResolutionResetVersion((version) => version + 1);
       if (selectedAppid && selectedAppidRef.current === selectedAppid) {
         const state = await resolveCompatState(selectedAppid);
+        if (state) observedSteamTools.current.set(selectedAppid, state.priority >= 250 ? state.tool : "");
         if (selectedAppidRef.current === selectedAppid) setCurrentTool(compatSelection(state, pickerDefaultRef.current));
       }
     } catch (error) {
     } finally {
+      resettingSteamSettings.current = false;
       setResettingAll(false);
     }
   };
@@ -626,7 +722,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
     ...Array.from(selectableTools.values()).map((tool) => ({ data: tool.id, label: tool.label })),
   ];
   const onSelectPerGameTool = async (choice: any) => {
-    if (!game?.appid) return;
+    if (!game?.appid || resettingSteamSettings.current) return;
     const selection = String(choice);
     if (selection === USE_DEFAULT_COMPAT && (game.nonSteam || !activeGlobalTool)) return;
     const target = selection === USE_DEFAULT_COMPAT
@@ -634,18 +730,38 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       : selection === FOLLOW_STEAM_COMPAT
         ? ""
         : selection;
-    const previous = tweaksRef.current.games[game.appid]?.steamCompatTool;
-    if (!game.nonSteam) setGameCompatChoice(game.appid, selection);
+    const { appid, nonSteam } = game;
+    const request = {};
+    steamSettingsRevision.current++;
+    toolWrites.current.set(appid, request);
+    const latest = () => toolWrites.current.get(appid) === request;
+    const visible = () => latest() && selectedAppidRef.current === appid && !resettingSteamSettings.current;
+    if (!nonSteam) setGameCompatChoice(appid, selection);
+    setCurrentTool(selection);
     try {
-      await specifyCompatTool(game.appid, target);
-      if (!game.nonSteam) {
+      await specifyCompatTool(appid, target);
+      observedSteamTools.current.set(appid, target === FOLLOW_STEAM_COMPAT ? "" : target);
+      if (visible()) setCurrentTool(selection);
+      if (!nonSteam && !resettingSteamSettings.current) {
         patchSettings({ steamCompatTool: selection === USE_DEFAULT_COMPAT ? undefined : selection });
-        markCompatHandled(game.appid);
+        markCompatHandled(appid);
         persistHandledGames();
       }
-      if (selectedAppidRef.current === game.appid) setCurrentTool(selection);
     } catch (error) {
-      if (!game.nonSteam) setGameCompatChoice(game.appid, previous);
+      if (latest() && !resettingSteamSettings.current) {
+        const state = await resolveCompatState(appid).catch(() => null);
+        if (latest() && !resettingSteamSettings.current) {
+          const saved = tweaksRef.current.games[appid]?.steamCompatTool;
+          if (!nonSteam) setGameCompatChoice(appid, saved);
+          if (visible()) setCurrentTool(state && state.priority >= 250 && state.tool === saved
+            ? saved : compatSelection(state, pickerDefaultRef.current));
+        }
+      }
+    } finally {
+      if (latest()) {
+        steamSettingsRevision.current++;
+        toolWrites.current.delete(appid);
+      }
     }
   };
 
@@ -728,9 +844,13 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
   ];
   const hasGamePerfOverrides = !editingDefault
     && PERF_KEYS.some((key) => Object.prototype.hasOwnProperty.call(gameSettings, key));
-  const resetGamePerformance = () => patchSettings(
-    Object.fromEntries(PERF_KEYS.map((key) => [key, undefined])),
-  );
+  const resetGamePerformance = () => {
+    setCustomCores(false);
+    setCustomGsCores(false);
+    setCoresDraft(null);
+    setGsCoresDraft(null);
+    patchSettings(Object.fromEntries(PERF_KEYS.map((key) => [key, undefined])));
+  };
   // env merges per-entry; unchecking a default var stores a null tombstone
   const ownEnv = ((editingDefault ? tweaks.global.env : gameSettings.env) || {}) as Record<string, string | null>;
   const globalEnv = ((!editingDefault && tweaks.global.env) || {}) as Record<string, string>;
@@ -764,25 +884,13 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
       />,
     );
   };
-  const runningSelectedGame = !!game?.appid && game.appid === runtimeGame?.appid;
-  const onReapply = async () => {
-    setReapplyStatus(t("common.applying"));
-    try {
-      // flush the debounce: the daemon re-reads the on-disk tweaks
-      await flushTweaks();
-      await reapplyPerf();
-      setReapplyStatus(t("compatibility.appliedToRunningGame"));
-    } catch (error) {
-      setReapplyStatus(String(error));
-    }
-  };
   const restartWithTweaks = async () => {
-    setReapplyStatus(t("compatibility.restartingGameMode"));
+    setRestartStatus(t("compatibility.restartingGameMode"));
     try {
       await flushTweaks();
       await restartGameMode();
     } catch (error) {
-      setReapplyStatus(t("compatibility.restartError", { error: String(error) }));
+      setRestartStatus(t("compatibility.restartError", { error: String(error) }));
     }
   };
   const setGamescopeVulkanRealtime = (on: boolean) => {
@@ -800,6 +908,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
   };
   const perfControls = (
     <>
+      <div className="armada-compat-note">{t("compatibility.livePerformanceNotice")}</div>
       <div className="armada-subheader">{t("compatibility.game")}</div>
       <SelectEdit label={t("compatibility.cpuCores")} value={coresIsCustom ? "custom" : coresValue} options={coreOptions} onChange={onSelectCores} />
       {coresIsCustom ? (
@@ -837,6 +946,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
             return;
           }
           setCustomGsCores(false);
+          setGsCoresDraft(null);
           patchSettings({ gamescopeCores: id || undefined });
         }}
       />
@@ -874,12 +984,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
           {t("compatibility.resetPerformance")}
         </ButtonRow>
       ) : null}
-      {runningSelectedGame ? (
-        <ButtonRow layout="below" onClick={() => { void onReapply(); }}>
-          {t("compatibility.reapplyRunningGame")}
-        </ButtonRow>
-      ) : null}
-      {reapplyStatus ? <Field label={t("common.status")} description={reapplyStatus} /> : null}
+      {restartStatus ? <Field label={t("common.status")} description={restartStatus} /> : null}
     </>
   );
   const inheritedEnvEntries = Object.entries(globalEnv).filter(([key]) => typeof ownEnv[key] !== "string");
@@ -996,7 +1101,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
           </>
         ) : (
           <>
-            <SelectEdit label={t("compatibility.tool")} value={currentTool} options={perGameToolOptions} onChange={onSelectPerGameTool} />
+            <SelectEdit label={t("compatibility.tool")} value={currentTool} options={perGameToolOptions} onChange={onSelectPerGameTool} disabled={resettingGame || resettingAll} />
             {missingTool && <div className="armada-compat-note armada-note-error">{t("compatibility.missingTool", { tool: savedTool })}</div>}
             <GameResolutionEdit
               key={resolutionKey}
