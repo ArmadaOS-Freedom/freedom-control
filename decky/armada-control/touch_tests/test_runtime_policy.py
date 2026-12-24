@@ -155,6 +155,7 @@ class ValidateSettingsTests(unittest.TestCase):
                 "edge_swipes",
                 "haptics_enabled",
                 "haptics_strength",
+                "auto_hide_with_controller",
                 "dpad_mode",
                 "button_color",
                 "layout",
@@ -171,6 +172,7 @@ class ValidateSettingsTests(unittest.TestCase):
         self.assertIs(settings["edge_swipes"], False)
         self.assertIs(settings["haptics_enabled"], True)
         self.assertEqual(settings["haptics_strength"], 25)
+        self.assertIs(settings["auto_hide_with_controller"], False)
         self.assertEqual(settings["dpad_mode"], "four_way")
         self.assertEqual(settings["button_color"], "white")
         self.assertEqual(settings["version"], 2)
@@ -178,6 +180,18 @@ class ValidateSettingsTests(unittest.TestCase):
         self.assertEqual(settings["custom_presets"], [])
         self.assertIs(settings["right_stick_fullscreen"], False)
         self.assertEqual(settings["layout"], validate_layout(default_layout()))
+
+    def test_auto_hide_roundtrips_as_a_boolean(self):
+        for version in (1, 2):
+            with self.subTest(version=version):
+                settings = validate_settings(
+                    {"version": version, "auto_hide_with_controller": True}
+                )
+                self.assertIs(
+                    validate_settings(settings)["auto_hide_with_controller"], True
+                )
+        with self.assertRaises(ValueError):
+            validate_settings({"auto_hide_with_controller": "false"})
 
     def test_explicit_valid_settings_are_canonicalized(self):
         layout = validate_layout(

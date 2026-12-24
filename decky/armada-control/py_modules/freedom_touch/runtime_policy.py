@@ -212,6 +212,10 @@ def _options(raw):
     if not isinstance(haptics_enabled, bool):
         raise ValueError("haptics_enabled must be a boolean")
 
+    auto_hide_with_controller = raw.get("auto_hide_with_controller", False)
+    if not isinstance(auto_hide_with_controller, bool):
+        raise ValueError("auto_hide_with_controller must be a boolean")
+
     haptics_strength = _percent(
         raw.get("haptics_strength", DEFAULT_HAPTICS_STRENGTH),
         "haptics_strength",
@@ -237,6 +241,7 @@ def _options(raw):
         "edge_swipes": edge_swipes,
         "haptics_enabled": haptics_enabled,
         "haptics_strength": haptics_strength,
+        "auto_hide_with_controller": auto_hide_with_controller,
         "dpad_mode": dpad_mode,
         "right_stick_fullscreen": right_stick_fullscreen,
     }
@@ -364,6 +369,7 @@ def _migrate_legacy_settings(raw):
         "edge_swipes": options["edge_swipes"],
         "haptics_enabled": options["haptics_enabled"],
         "haptics_strength": options["haptics_strength"],
+        "auto_hide_with_controller": options["auto_hide_with_controller"],
         "dpad_mode": options["dpad_mode"],
         "right_stick_fullscreen": options["right_stick_fullscreen"],
         "layout": standard,
@@ -490,6 +496,7 @@ def validate_settings(raw):
         "edge_swipes": options["edge_swipes"],
         "haptics_enabled": options["haptics_enabled"],
         "haptics_strength": options["haptics_strength"],
+        "auto_hide_with_controller": options["auto_hide_with_controller"],
         "dpad_mode": dpad_mode,
         "right_stick_fullscreen": options["right_stick_fullscreen"],
         "layout": layout,

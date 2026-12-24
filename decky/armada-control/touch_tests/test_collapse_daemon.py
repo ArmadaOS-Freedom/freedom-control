@@ -11,6 +11,7 @@ complete overlay hide, and the Decky Common tab switch requests visibility.
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 TESTS_ROOT = Path(__file__).resolve().parent
 if str(TESTS_ROOT) not in sys.path:
@@ -117,6 +118,70 @@ def _hidden(harness):
 
 
 class ControlsVisibilityDaemonTests(unittest.TestCase):
+    def test_physical_controller_mutes_input_haptics_but_allows_preview(self):
+        harness = Harness()
+        daemon = harness.daemon
+        detector = Mock(return_value=False)
+        daemon._gamepad_detector = detector
+        daemon.game_rumble = Mock()
+        harness.activate_with({"auto_hide_with_controller": True, "haptics_strength": 40})
+        daemon.game_rumble.set_strength.assert_called_with(40)
+
+        x, y = _control_point(harness, "btn_a")
+        _begin(harness, 1, 0, x, y)
+        self.assertIn(("button", "a", True), harness.sink.batches[-1])
+        detector.return_value = True
+        harness.now += 1.0
+        daemon.tick(harness.now)
+
+        self.assertTrue(daemon.controls_visible)
+        self.assertTrue(daemon.auto_hide_active)
+        self.assertFalse(daemon.capturing)
+        self.assertFalse(harness.overlay.sent[-1]["visible"])
+        self.assertIn(("button", "a", False), harness.sink.batches[-1])
+        self.assertEqual(harness.touch.ungrabs, 0)
+        daemon.game_rumble.set_strength.assert_called_with(0)
+        consumed = list(harness.haptics.consumed)
+        daemon._consume_haptics([("button", "a", True)], harness.now)
+        self.assertEqual(harness.haptics.consumed, consumed)
+        daemon.handle_message({"type": "preview_haptics", "side": "right"})
+        self.assertTrue(harness.haptics.enabled)
+        self.assertEqual(harness.haptics.preview_sides, ["right"])
+
+        _end(harness, 1, 0)
+        self.assertEqual(harness.touch.ungrabs, 1)
+        _begin(harness, 2, 0, x, y)  # Native game touch while hidden.
+        detector.return_value = False
+        harness.now += 1.0
+        daemon.tick(harness.now)
+        self.assertFalse(daemon.auto_hide_active)
+        self.assertFalse(daemon.capturing)
+        self.assertTrue(harness.haptics.enabled)
+        daemon.game_rumble.set_strength.assert_called_with(40)
+        _end(harness, 2, 0)
+        daemon.tick(harness.now)
+        self.assertTrue(daemon.capturing)
+        self.assertTrue(harness.overlay.sent[-1]["visible"])
+
+    def test_disconnect_preserves_manually_hidden_controls_and_disabled_haptics(self):
+        harness = Harness()
+        daemon = harness.daemon
+        detector = Mock(return_value=True)
+        daemon._gamepad_detector = detector
+        daemon.game_rumble = Mock()
+        harness.activate_with({"auto_hide_with_controller": True, "haptics_enabled": False})
+        self.assertTrue(daemon.auto_hide_active)
+        self.assertEqual(harness.touch.grabs, 0)
+        daemon.handle_message({"type": "controls_visibility", "visible": False})
+
+        detector.return_value = False
+        harness.now += 1.0
+        daemon.tick(harness.now)
+        _assert_hidden(self, harness)
+        self.assertFalse(daemon.auto_hide_active)
+        self.assertFalse(harness.haptics.enabled)
+        daemon.game_rumble.set_strength.assert_called_with(0)
+
     def test_hide_neutralizes_held_button_and_keeps_grab_until_last_lift(self):
         harness = Harness()
         harness.activate()

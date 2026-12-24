@@ -478,6 +478,7 @@ class DaemonLifecycleTests(unittest.TestCase):
                     "detail",
                     "capturing",
                     "controls_visible",
+                    "auto_hide_active",
                     "source_path",
                     "composite_path",
                     "device",

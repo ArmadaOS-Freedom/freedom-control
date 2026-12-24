@@ -42,6 +42,7 @@ from .input_adapter import (
     InputPlumberBridge,
     InputSink,
     create_source,
+    physical_gamepad_connected,
 )
 from .layout import transform_point
 from .runtime_policy import (
@@ -57,6 +58,7 @@ from .runtime_policy import (
 
 TICK_SECONDS = 0.02
 DISCOVERY_SECONDS = 1.0
+CONTROLLER_POLL_SECONDS = 1.0
 FOCUS_SECONDS = 0.1
 OVERLAY_RETRY_SECONDS = 2.0
 VISUAL_SECONDS = 1.0 / 60.0
@@ -275,6 +277,7 @@ class Daemon:
         overlay_feature=None,
         overlay_factory=None,
         haptics_factory=None,
+        gamepad_detector=physical_gamepad_connected,
         stdin_fd=None,
         stdout=None,
         stderr=None,
@@ -301,6 +304,7 @@ class Daemon:
         )
         self._overlay_factory = overlay_factory
         self._haptics_factory = haptics_factory or _default_haptics_factory
+        self._gamepad_detector = gamepad_detector
         self._stdin_fd = stdin_fd
         self._stdout = stdout if stdout is not None else sys.stdout
         self._stderr = stderr if stderr is not None else sys.stderr
@@ -337,6 +341,7 @@ class Daemon:
         # overlay hide, while controls_visible is the session-only request
         # that survives overlay restarts and is changed only by user action.
         self.controls_visible = True
+        self.auto_hide_active = False
         self.collapsed = False
         self._eligible = False
         self.bubble = collapse.default_bubble()
@@ -366,6 +371,7 @@ class Daemon:
         self._shutdown_done = False
 
         self._last_discovery = -1e9
+        self._last_controller_poll = -math.inf
         self._last_focus = -1e9
         self._last_visual = -1e9
         # InputPlumber discovery can block for seconds on a slow system bus, so
@@ -507,7 +513,10 @@ class Daemon:
             )
             self.engine = self._make_engine(settings)
         self.settings = settings
-        self._apply_haptics_settings(settings)
+        auto_hide_changed = self._poll_auto_hide(self._now())
+        self._apply_haptics_settings()
+        if auto_hide_changed:
+            self._sync_controls_visibility()
 
         if settings["enabled"]:
             self._override = None
@@ -546,11 +555,34 @@ class Daemon:
             self._publish(now, force=True)
             return
 
+        self.controls_visible = visible
+        self._sync_controls_visibility()
+        self._queue_visual()
+        self._flush_visual(now)
+        self._publish(now, force=True)
+
+    @property
+    def _controls_shown(self):
+        return self.controls_visible and not self.auto_hide_active
+
+    def _poll_auto_hide(self, now):
+        if not self.settings["enabled"] or not self.settings["auto_hide_with_controller"]:
+            self._last_controller_poll = -math.inf
+            active = False
+        elif now - self._last_controller_poll >= CONTROLLER_POLL_SECONDS:
+            self._last_controller_poll = now
+            active = self._gamepad_detector()
+        else:
+            return False
+        changed = self.auto_hide_active != active
+        self.auto_hide_active = active
+        return changed
+
+    def _sync_controls_visibility(self):
         # A pending deferred menu belongs to the previous visibility mode.
         self._reset_passive("controls visibility")
-        self.controls_visible = visible
         self._reset_pill()
-        if visible:
+        if self._controls_shown:
             self.collapsed = False
             self._expand_pending = False
             self._collapse_pending = False
@@ -567,29 +599,31 @@ class Daemon:
                 self._suspend_capture("controls hidden")
 
         self._visual_force = True
-        self._queue_visual()
-        self._flush_visual(now)
-        self._publish(now, force=True)
 
     # ------------------------------------------------------------------
     # haptics
     # ------------------------------------------------------------------
 
-    def _apply_haptics_settings(self, settings):
+    def _haptics_enabled(self):
+        return self.settings["enabled"] and self.settings["haptics_enabled"]
+
+    def _input_haptics_enabled(self):
+        return self._haptics_enabled() and not self.auto_hide_active
+
+    def _apply_haptics_settings(self):
         """Create/update the optional motor adapter without affecting input."""
 
-        enabled = bool(
-            settings["enabled"] and settings.get("haptics_enabled", True)
-        )
+        enabled = self._haptics_enabled()
+        strength = self.settings["haptics_strength"]
         if self.game_rumble is not None:
-            self.game_rumble.set_strength(settings["haptics_strength"] if enabled else 0)
+            self.game_rumble.set_strength(strength if self._input_haptics_enabled() else 0)
         self._ensure_haptics(enabled)
         if self.haptics is None:
             return
         setter = getattr(self.haptics, "set_strength", None)
         if setter is not None:
             try:
-                setter(settings["haptics_strength"])
+                setter(strength)
             except Exception as exc:
                 self._log("haptics set_strength failed: %s" % (exc,))
         try:
@@ -646,9 +680,7 @@ class Daemon:
             return
 
         settings = self.settings
-        if not settings["enabled"]:
-            return
-        if not settings.get("haptics_enabled", True):
+        if not self._haptics_enabled():
             return
         if settings.get("haptics_strength", 0) <= 0:
             return
@@ -675,7 +707,7 @@ class Daemon:
 
     def _consume_haptics(self, events, now):
         haptics = self.haptics
-        if haptics is None:
+        if haptics is None or not self._input_haptics_enabled():
             return
         try:
             haptics.consume(events, now)
@@ -946,7 +978,7 @@ class Daemon:
                     except Exception:
                         ui.close()
                         raise
-                    if self.settings.get("haptics_enabled", True):
+                    if self._input_haptics_enabled():
                         self.game_rumble.set_strength(self.settings["haptics_strength"])
                     self.ui, self.source_path = ui, path
                 else:
@@ -1381,7 +1413,7 @@ class Daemon:
                 self._release_capture("menu recapture cooldown")
             return
 
-        if not self.controls_visible:
+        if not self._controls_shown:
             # A hidden request survives focus changes, menu focus, and an
             # overlay restart.  It never grabs; only a pending grab from the
             # hide transition is released after the last finger lifts.
@@ -1654,7 +1686,7 @@ class Daemon:
 
         if not self.settings["enabled"]:
             return False
-        if self.controls_visible or self.capturing or self._grabbed:
+        if self._controls_shown or self.capturing or self._grabbed:
             return False
         if not bool(self.settings.get("edge_swipes", False)):
             return False
@@ -1776,7 +1808,7 @@ class Daemon:
     def _pill_begin(self, pointer, x, y):
         """Claim a pointer that starts inside the expanded collapse pill."""
 
-        if not self.controls_visible or not self._overlay_ready():
+        if not self._controls_shown or not self._overlay_ready():
             # The pill only exists while the expanded controls are shown.
             return False
         if self._pill_pointer is not None:
@@ -1925,7 +1957,7 @@ class Daemon:
             )
 
         overlay_ready = self._overlay_ready()
-        if self.controls_visible and self.capturing:
+        if self._controls_shown and self.capturing:
             visible = True
             mode = "expanded"
             # The pill is drawn by the overlay and hit-tested here; it needs
@@ -2069,6 +2101,7 @@ class Daemon:
             "detail": detail,
             "capturing": bool(self.capturing),
             "controls_visible": bool(self.controls_visible),
+            "auto_hide_active": self.auto_hide_active,
             "source_path": self.source_path,
             "composite_path": (
                 self.bridge.own_path if self.bridge is not None else None
@@ -2115,6 +2148,10 @@ class Daemon:
         if not self.settings["enabled"]:
             self._publish(now)
             return
+
+        if self._poll_auto_hide(now):
+            self._apply_haptics_settings()
+            self._sync_controls_visibility()
 
         if self.engine is None:
             if self.effective_controls is None:

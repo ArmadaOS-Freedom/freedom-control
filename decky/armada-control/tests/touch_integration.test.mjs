@@ -1063,8 +1063,7 @@ const mountPollingPage = async (locale = "en") => {
   return { runtime, poll: timers.intervals.get(added[0]).callback };
 };
 
-const page = mountPage("en");
-await settle();
+const { runtime: page, poll: pollPage } = await mountPollingPage("en");
 assert.equal(pageCalls.fetches, 1, "mounting the page reads the state once");
 
 // One page, one column: the touch tree holds no nested tab strip of its own,
@@ -1134,6 +1133,19 @@ pageButton(page.tree, touch("en", "common.previewStop")).props.onClick();
 await settle();
 assert.equal(pageCalls.stops, 1);
 
+livePageState.status.auto_hide_active = true;
+await pollPage();
+await settle();
+const hiddenPreview = pageButton(page.tree, touch("en", "common.previewRight"));
+assert.equal(hiddenPreview.props.disabled, false);
+hiddenPreview.props.onClick();
+await settle();
+assert.deepEqual(pageCalls.previewSides, ["left", "right"]);
+
+livePageState.status.auto_hide_active = false;
+await pollPage();
+await settle();
+
 // A toggle writes one patch and stays optimistic while the write is in flight.
 pageToggle(page.tree, touch("en", "common.enable")).props.onChange(false);
 await settle();
@@ -1141,6 +1153,7 @@ assert.deepEqual(pageCalls.updates, [{ enabled: false }]);
 assert.equal(pageToggle(page.tree, touch("en", "common.enable")).props.checked, false);
 await completeUpdate(pendingUpdates[0]);
 assert.equal(pageToggle(page.tree, touch("en", "common.enable")).props.checked, false);
+assert.equal(pageButton(page.tree, touch("en", "common.previewRight")).props.disabled, false);
 
 // Turning it back on is another accepted write, not a local patch.
 pageToggle(page.tree, touch("en", "common.enable")).props.onChange(true);
