@@ -281,14 +281,21 @@ def sleep_log_dropin():
     )
 
 
+def _sleep_log_hook_bytes() -> bytes:
+    # The kernel reads the shebang directly, including a stray carriage return.
+    return SLEEP_LOG_HOOK_SOURCE.read_bytes().replace(b"\r\n", b"\n")
+
+
 def get_sleep_logs_enabled():
     enabled = SLEEP_LOG_DROPIN.is_file()
-    if enabled and SLEEP_DEBUG_MODULE.is_file() and (
-        read_text(SLEEP_LOG_DROPIN) != sleep_log_dropin().strip()
-        or read_text(SLEEP_LOG_HOOK) != read_text(SLEEP_LOG_HOOK_SOURCE)
-    ):
+    if enabled and SLEEP_DEBUG_MODULE.is_file():
         try:
-            set_sleep_logs_enabled(True)
+            if (
+                read_text(SLEEP_LOG_DROPIN) != sleep_log_dropin().strip()
+                or not SLEEP_LOG_HOOK.is_file()
+                or SLEEP_LOG_HOOK.read_bytes() != _sleep_log_hook_bytes()
+            ):
+                set_sleep_logs_enabled(True)
         except (RuntimeError, OSError):
             pass
     return enabled
@@ -299,7 +306,7 @@ def set_sleep_logs_enabled(enabled):
         if not all(p.is_file() for p in (SLEEP_DEBUG_COMMAND, SLEEP_DEBUG_MODULE, SLEEP_LOG_HOOK_SOURCE)):
             raise RuntimeError("Native sleep logging is unavailable.")
         SLEEP_LOG_HOOK.parent.mkdir(parents=True, exist_ok=True)
-        SLEEP_LOG_HOOK.write_bytes(SLEEP_LOG_HOOK_SOURCE.read_bytes())
+        SLEEP_LOG_HOOK.write_bytes(_sleep_log_hook_bytes())
         os.chmod(SLEEP_LOG_HOOK, 0o755)
         SLEEP_LOG_DROPIN.parent.mkdir(parents=True, exist_ok=True)
         SLEEP_LOG_DROPIN.write_text(
