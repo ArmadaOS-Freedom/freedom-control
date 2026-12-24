@@ -134,7 +134,11 @@ test("failed setter surfaces, retry with same storage succeeds", async () => {
 
 test("resolutionOptions exposes shared data set", () => {
   const datas = new Set(resolutionOptions.map((o) => o.data));
-  for (const value of ["Default", "Native", "1280x720", "960x540", "1920x1080", "2560x1440"]) {
+  for (const value of [
+    "Default", "Native",
+    "2560x1600", "2560x1440", "1920x1200", "1920x1080", "1600x1000",
+    "1520x952", "1280x800", "1280x720", "960x540",
+  ]) {
     assert.ok(datas.has(value), `missing ${value}`);
   }
 });

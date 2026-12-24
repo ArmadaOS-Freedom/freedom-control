@@ -6,8 +6,13 @@ const STARTUP_MARKER_KEY = "armada-resolution-preset-applied";
 export const resolutionOptions = [
   { data: "Default", label: "Default" },
   { data: "Native", label: "Native" },
+  { data: "2560x1600", label: "2560x1600" },
   { data: "2560x1440", label: "2560x1440" },
+  { data: "1920x1200", label: "1920x1200" },
   { data: "1920x1080", label: "1920x1080" },
+  { data: "1600x1000", label: "1600x1000" },
+  { data: "1520x952", label: "1520x952" },
+  { data: "1280x800", label: "1280x800" },
   { data: "1280x720", label: "1280x720" },
   { data: "960x540", label: "960x540" },
 ];
