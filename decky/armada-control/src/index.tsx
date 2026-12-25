@@ -104,7 +104,7 @@ export default definePlugin(() => {
         pins ?? [],
       );
       const persist = handled.loaded && pins !== null ? persistHandledGames : () => {};
-      unregisterDownloadWatcher = registerDownloadWatcher(persist);
+      unregisterDownloadWatcher = registerDownloadWatcher(persist, () => getCompatMappedAppids(null));
       window.setTimeout(() => {
         void (async () => {
           if (cancelled) return;

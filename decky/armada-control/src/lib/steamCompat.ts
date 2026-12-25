@@ -379,21 +379,22 @@ async function applyWindowsCompatDefault(appid: string): Promise<boolean> {
     return true;
   }
   const route = await resolveCompatRoute(String(details.strCompatToolName || ""));
+  if (savedPins.has(appid)) return true; // A download batch may have refreshed the pins while Steam settled.
   return applyCompatDefaultForRoute(appid, route);
 }
 
-async function applyGamePolicy(appid: string, nonSteam = false): Promise<boolean> {
+async function applyGamePolicy(appid: string, nonSteam = false, pinsKnown = true): Promise<boolean> {
   const wrapped = await applyLaunchWrapperToGame(appid, nonSteam);
-  if (nonSteam) return wrapped;
+  if (nonSteam || !pinsKnown) return wrapped;
   const compat = await applyWindowsCompatDefault(appid);
   return wrapped && compat;
 }
 
-async function applyGamePolicyWithRetries(appid: string, onHandledChange: () => void): Promise<void> {
-  const before = handledAppids.size;
+async function applyGamePolicyWithRetries(appid: string, onHandledChange: () => void, pinsKnown: boolean): Promise<void> {
+  const wasHandled = handledAppids.has(appid);
   for (let attempt = 0; attempt < 6; attempt++) {
-    if (await applyGamePolicy(appid)) {
-      if (handledAppids.size !== before) onHandledChange();
+    if (await applyGamePolicy(appid, false, pinsKnown)) {
+      if (handledAppids.has(appid) !== wasHandled) onHandledChange();
       return;
     }
     await delay(5000);
@@ -573,16 +574,35 @@ export async function sweepInstalledGames(
   return changedDefault;
 }
 
-export function registerDownloadWatcher(onHandledChange: () => void): () => void {
+export function registerDownloadWatcher(onHandledChange: () => void, readPins: () => Promise<string[]>): () => void {
   const downloads = window.SteamClient?.Downloads;
   if (!downloads?.RegisterForDownloadItems) return () => {};
   let timer: number | undefined;
+  let disposed = false;
+  let reading = false;
   const pending = new Set<string>();
-  const flush = () => {
+  const flush = async () => {
     timer = undefined;
-    for (const appid of pending) {
-      applyGamePolicyWithRetries(appid, onHandledChange);
+    if (disposed || reading || !pending.size) return;
+    reading = true;
+    let pins: Set<string> | null = savedPins;
+    if (autoApplyCompat && windowsCompatTool !== FOLLOW_STEAM_COMPAT) {
+      try {
+        pins = new Set(await readPins());
+      } catch (error) {
+        pins = null;
+      }
     }
+    reading = false;
+    if (disposed) return;
+    if (pins) {
+      // A previous sweep may have marked a game that Steam has since unpinned.
+      for (const appid of savedPins) {
+        if (!pins.has(appid)) handledAppids.delete(appid);
+      }
+      savedPins = pins;
+    }
+    for (const appid of pending) void applyGamePolicyWithRetries(appid, onHandledChange, pins !== null);
     pending.clear();
   };
   // Each queue item is { remote_client_id, item_data: [{ appid, ... }] } - the
@@ -597,9 +617,10 @@ export function registerDownloadWatcher(onHandledChange: () => void): () => void
         if (appid && appid !== "0" && isGameApp(appid)) pending.add(appid);
       }
     }
-    if (timer === undefined) timer = window.setTimeout(flush, 1500);
+    if (!reading && pending.size && timer === undefined) timer = window.setTimeout(flush, 1500);
   });
   return () => {
+    disposed = true;
     if (timer !== undefined) window.clearTimeout(timer);
     try {
       handle?.unregister?.();

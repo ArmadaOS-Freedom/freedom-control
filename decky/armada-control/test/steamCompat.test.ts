@@ -70,7 +70,7 @@ function setup(tools = [experimental, stable]) {
   async function download(appid: number) {
     onDownloads(false, [{ item_data: [{ appid }] }]);
     assert.ok(flush);
-    flush();
+    await flush();
     await new Promise((resolve) => setImmediate(resolve));
   }
   return { api: exports as typeof import("../src/lib/steamCompat.ts"), game, writes, launchWrites, download };
@@ -92,11 +92,35 @@ test("saved pins survive an upgrade even when Steam reports a fallback at low pr
   const { api, game, writes, download } = setup([experimental, stable, "armada-proton"]);
   const games = [game(1, stable, 0), game(2, experimental, 75), game(3)];
   api.configureCompatPolicy(undefined, true, ["2"], ["armada-proton", experimental], ["1", "2"]);
-  api.registerDownloadWatcher(() => {});
+  api.registerDownloadWatcher(() => {}, async () => ["1", "2"]);
   await download(1);
   assert.deepEqual(writes, []);
   await api.sweepInstalledGames(games, experimental);
   assert.deepEqual(writes, [[3, "armada-proton"]]);
+});
+
+test("downloads recheck removed and newly added Steam pins before writing a default", async () => {
+  const armada = "armada-proton";
+  const { api, game, writes, download } = setup([stable, armada]);
+  game(1);
+  game(2);
+  api.configureCompatPolicy(undefined, true, ["1"], [armada], ["1"]);
+  // Steam now has a pin to a missing tool for game 2 and has removed the one for game 1.
+  api.registerDownloadWatcher(() => {}, async () => ["2"]);
+  await download(2);
+  assert.deepEqual(writes, []);
+  await download(1);
+  assert.deepEqual(writes, [[1, armada]]);
+});
+
+test("a failed pin lookup still sets launch options but does not guess a Proton binding", async () => {
+  const { api, game, writes, launchWrites, download } = setup();
+  game(1);
+  api.configureCompatPolicy(undefined, true, [], [experimental]);
+  api.registerDownloadWatcher(() => {}, async () => { throw new Error("Steam config unreadable"); });
+  await download(1);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(launchWrites, [1]);
 });
 
 test("factory defaults respect explicit preferences, disabled automation and unavailable tools", async () => {
