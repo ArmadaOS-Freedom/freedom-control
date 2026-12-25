@@ -77,6 +77,31 @@ class ShortcutTests(unittest.TestCase):
             MANIFEST.format(appid=appid, name=name), encoding="utf-8"
         )
 
+    def test_saved_game_bindings_exclude_the_wildcard_and_empty_tools(self):
+        self.config.write_text('''"CompatToolMapping"
+{
+    "0"
+    {
+        "name" "global"
+    }
+    "42"
+    {
+        "name" "uninstalled-tool"
+    }
+    "52"
+    {
+        "name" "proton_11-arm64"
+    }
+    "62"
+    {
+        "name" ""
+    }
+}
+''', encoding="utf-8")
+        self.assertEqual(steam.compat_mapped_appids(None), ["42", "52"])
+        self.assertEqual(steam.compat_mapped_appids("proton_11-arm64"), ["52"])
+        self.assertEqual(steam.compat_mapped_appids(""), [])
+
     def test_a_lowercase_appname_is_still_a_shortcut(self):
         self._write_shortcuts({"0": {"appid": 777, "appname": "Lower Case Game"}})
 

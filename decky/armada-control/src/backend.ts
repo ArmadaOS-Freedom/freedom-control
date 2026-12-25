@@ -20,7 +20,7 @@ export const getDeviceConfig = () => call<[], DeviceConfig>("get_device_config")
 export const getExperimentalConfig = () => call<[], ExperimentalConfig>("get_experimental_config");
 export const getAboutConfig = () => call<[], AboutConfig>("get_about_config");
 export const getInstalledGames = () => call<[], InstalledGame[]>("get_installed_games");
-export const getCompatMappedAppids = (tool: string) => call<[string], string[]>("get_compat_mapped_appids", tool);
+export const getCompatMappedAppids = (tool: string | null) => call<[string | null], string[]>("get_compat_mapped_appids", tool);
 export const savePowerConfig = (data: PowerConfig) => call<[PowerConfig], Config>("save_power_config", data);
 export const saveTweaks = (data: Tweaks) => call<[Tweaks], Config>("save_tweaks", data);
 export const patchTweaks = (changes: ConfigPatch[]) => call<[ConfigPatch[]], Pick<Config, "tweaks">>("patch_tweaks", changes);

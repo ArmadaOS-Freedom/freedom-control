@@ -61,10 +61,16 @@ def _shortcut_games():
 
 def compat_mapped_appids(tool_name):
     # Steam reports an unresolvable tool as unset, so this is the only record of those pins.
-    if not tool_name:
+    # None requests every named game pin for a factory-default change.
+    if tool_name == "":
         return []
     # A read failure must reach the caller: an empty result reads as "nothing is pinned".
-    lines = CONFIG_VDF.read_text(encoding="utf-8", errors="replace").splitlines()
+    try:
+        lines = CONFIG_VDF.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        if tool_name is None:
+            return []
+        raise
     appids = []
     stack = []
     pending = None
@@ -82,8 +88,8 @@ def compat_mapped_appids(tool_name):
         if len(parts) >= 5:
             appid = stack[-1] if stack else None
             # "0" is the wildcard mapping, not a game.
-            if (parts[1] == "name" and parts[3] == tool_name and len(stack) >= 2
-                    and stack[-2] == "CompatToolMapping"
+            if (parts[1].casefold() == "name" and parts[3] and (tool_name is None or parts[3] == tool_name)
+                    and len(stack) >= 2 and (stack[-2] or "").casefold() == "compattoolmapping"
                     and appid and appid.isdigit() and appid != "0"):
                 appids.append(appid)
         elif len(parts) >= 3:

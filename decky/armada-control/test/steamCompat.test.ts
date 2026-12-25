@@ -20,6 +20,8 @@ function setup(tools = [experimental, stable]) {
   const listeners = new Map<number, Set<(value: any) => void>>();
   const writes: Array<[number, string]> = [];
   const launchWrites: number[] = [];
+  let onDownloads: (paused: boolean, items: any[]) => void;
+  let flush: (() => void) | undefined;
   const exports: any = {};
   runInNewContext(compiled, {
     exports,
@@ -32,9 +34,13 @@ function setup(tools = [experimental, stable]) {
       throw new Error(`Unexpected import: ${id}`);
     },
     window: {
-      setTimeout, clearTimeout, setInterval, clearInterval,
+      setTimeout: (cb: () => void, ms: number) => {
+        if (ms === 1500 && cb.name === "flush") { flush = cb; return 1; }
+        return setTimeout(cb, ms);
+      }, clearTimeout, setInterval, clearInterval,
       appStore: { GetAppOverviewByAppID: (appid: number) => ({ app_type: types.get(appid) ?? 1 }) },
       SteamClient: {
+        Downloads: { RegisterForDownloadItems: (cb: typeof onDownloads) => { onDownloads = cb; } },
         Settings: { GetGlobalCompatTools: async () => tools.map((name) => ({ name })) },
         Apps: {
           RegisterForAppDetails: (appid: number, callback: (value: any) => void) => {
@@ -61,8 +67,48 @@ function setup(tools = [experimental, stable]) {
     details.set(appid, { strCompatToolName: tool, nCompatToolPriority: priority });
     return { appid: String(appid) };
   }
-  return { api: exports as typeof import("../src/lib/steamCompat.ts"), game, writes, launchWrites };
+  async function download(appid: number) {
+    onDownloads(false, [{ item_data: [{ appid }] }]);
+    assert.ok(flush);
+    flush();
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  return { api: exports as typeof import("../src/lib/steamCompat.ts"), game, writes, launchWrites, download };
 }
+
+test("a factory change revisits unbound games without migrating any existing pins", async () => {
+  const armada = "armada-proton";
+  const { api, game, writes } = setup([stable, experimental, armada]);
+  const games = [game(1), game(2, experimental, 250), game(3, stable, 250), game(4, "steamlinuxruntime"),
+    game(5), { ...game(6), nonSteam: true }, game(7, stable, 0, 4)];
+  api.configureCompatPolicy(undefined, true, ["1", "2", "3", "4"], [armada, experimental, stable]);
+  assert.equal(await api.sweepInstalledGames(games, experimental), armada);
+  assert.deepEqual(writes.sort(), [[1, armada], [5, armada]]);
+  assert.equal(await api.sweepInstalledGames(games, armada), undefined);
+  assert.equal(writes.length, 2);
+});
+
+test("saved pins survive an upgrade even when Steam reports a fallback at low priority", async () => {
+  const { api, game, writes, download } = setup([experimental, stable, "armada-proton"]);
+  const games = [game(1, stable, 0), game(2, experimental, 75), game(3)];
+  api.configureCompatPolicy(undefined, true, ["2"], ["armada-proton", experimental], ["1", "2"]);
+  api.registerDownloadWatcher(() => {});
+  await download(1);
+  assert.deepEqual(writes, []);
+  await api.sweepInstalledGames(games, experimental);
+  assert.deepEqual(writes, [[3, "armada-proton"]]);
+});
+
+test("factory defaults respect explicit preferences, disabled automation and unavailable tools", async () => {
+  const followSteam = setup().api.FOLLOW_STEAM_COMPAT;
+  for (const [choice, enabled, expected] of [[undefined, true, experimental], [stable, true, stable],
+    [undefined, false, ""], [followSteam, true, ""]] as const) {
+    const { api, game, writes } = setup();
+    api.configureCompatPolicy(choice, enabled, ["1"], ["armada-proton", experimental, stable]);
+    await api.sweepInstalledGames([game(1, experimental, 250), game(2)], "armada-proton");
+    assert.deepEqual(writes, expected ? [[2, expected]] : []);
+  }
+});
 
 test("global Follow Steam leaves new games and existing overrides alone, while adding the launch wrapper", async () => {
   const { api, game, writes, launchWrites } = setup();
@@ -71,7 +117,6 @@ test("global Follow Steam leaves new games and existing overrides alone, while a
   assert.deepEqual(writes, []);
   assert.deepEqual(launchWrites.sort(), [1, 2, 3]);
   assert.deepEqual(Array.from(api.handledGameAppids()), ["1", "2", "3"]);
-  assert.equal(protonPolicy.factoryDefaultTransition(api.FOLLOW_STEAM_COMPAT, true, stable, experimental), null);
 });
 
 test("changing a named default to Follow Steam clears only matching game pins", async () => {

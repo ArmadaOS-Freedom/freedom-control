@@ -1,17 +1,13 @@
 import { definePlugin } from "@decky/api";
-import { getCompatApplied, getInitialConfig, getInstalledGames, restoreHomePower, saveCompatApplied, suspendSwipeGestures, syncHomePower } from "./backend";
+import { getCompatApplied, getCompatMappedAppids, getInitialConfig, getInstalledGames, restoreHomePower, saveCompatApplied, suspendSwipeGestures, syncHomePower } from "./backend";
 import { Content } from "./Content";
 import {
   configureCompatPolicy,
-  defaultWindowsCompatTool,
-  getProtonTools,
   handledGameAppids,
-  migrateWindowsCompatTool,
   registerDownloadWatcher,
   sweepInstalledGames,
 } from "./lib/steamCompat";
 import { registerLowPowerDownloadEntry } from "./lib/lowPowerDownloads";
-import { factoryDefaultTransition } from "./lib/protonPolicy";
 import { installY700FrameRateChoices } from "./lib/y700FrameRateChoices";
 import { registerSteamProfileLocalization } from "./lib/steamProfileLocalization";
 import { installSystemInfoCpuNameFallback } from "./lib/steamSystemInfo";
@@ -97,43 +93,24 @@ export default definePlugin(() => {
         console.warn("[armada-control] Y700 frame-rate filter failed to install", error);
       }
       const explicitTool = config.tweaks?.global?.windowsCompatTool;
+      const autoApply = handled.loaded && config.tweaks?.global?.autoApplyCompat !== false;
+      const pins = autoApply ? await getCompatMappedAppids(null).catch(() => null) : [];
+      if (cancelled) return;
       configureCompatPolicy(
         explicitTool,
-        handled.loaded && config.tweaks?.global?.autoApplyCompat !== false,
+        autoApply && pins !== null,
         handled.state.appids,
         config.protonDefaults,
+        pins ?? [],
       );
-      const persist = handled.loaded ? persistHandledGames : () => {};
+      const persist = handled.loaded && pins !== null ? persistHandledGames : () => {};
       unregisterDownloadWatcher = registerDownloadWatcher(persist);
       window.setTimeout(() => {
         void (async () => {
           if (cancelled) return;
-          await sweepInstalledGames(games);
-          if (cancelled) return;
-          if (handled.loaded && !explicitTool) {
-            const tools = await getProtonTools();
-            if (cancelled) return;
-            const nextTool = defaultWindowsCompatTool(tools, config.protonDefaults);
-            const transition = factoryDefaultTransition(
-              explicitTool, handled.loaded, handled.state.protonDefault, nextTool,
-            );
-            if (transition) {
-              try {
-                if (transition.oldTool !== transition.newTool) {
-                  await migrateWindowsCompatTool(
-                    games.filter((game) => !game.nonSteam).map((game) => game.appid),
-                    transition.oldTool,
-                    transition.newTool,
-                  );
-                }
-                if (cancelled) return;
-                await saveCompatApplied(handledGameAppids(), transition.newTool);
-                return;
-              } catch (error) {
-              }
-            }
-          }
-          persist();
+          const changedDefault = await sweepInstalledGames(games, handled.state.protonDefault);
+          if (cancelled || !handled.loaded || pins === null) return;
+          await saveCompatApplied(handledGameAppids(), changedDefault ?? null);
         })().catch(() => {});
       }, 3000);
     })

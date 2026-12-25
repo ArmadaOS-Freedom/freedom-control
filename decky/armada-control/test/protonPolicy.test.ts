@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  defaultWindowsCompatTool,
-  factoryDefaultTransition,
-} from "../src/lib/protonPolicy.ts";
+import { defaultWindowsCompatTool } from "../src/lib/protonPolicy.ts";
 
 const tool = (id: string) => ({ id, label: id });
 const experimental = "proton-experimental-arm64";
@@ -41,27 +38,10 @@ test("no unavailable candidate is selected", () => {
   ], defaults), "");
 });
 
-test("legacy factory default transitions from CachyOS", () => {
-  assert.deepEqual(
-    factoryDefaultTransition(undefined, true, "", experimental),
-    { oldTool: cachyos, newTool: experimental },
-  );
-  assert.deepEqual(
-    factoryDefaultTransition(undefined, true, "", cachyos),
-    { oldTool: cachyos, newTool: cachyos },
-  );
-});
-
-test("stored factory default is used for later transitions", () => {
-  assert.deepEqual(
-    factoryDefaultTransition(undefined, true, stable, experimental),
-    { oldTool: stable, newTool: experimental },
-  );
-});
-
-test("factory transition requires trusted state and a resolved implicit default", () => {
-  assert.equal(factoryDefaultTransition(cachyos, true, stable, experimental), null);
-  assert.equal(factoryDefaultTransition(undefined, false, stable, experimental), null);
-  assert.equal(factoryDefaultTransition(undefined, true, stable, ""), null);
-  assert.equal(factoryDefaultTransition(undefined, true, experimental, experimental), null);
+test("Armada is preferred when registered, then Valve Experimental and stable", () => {
+  const armada = "armada-proton";
+  const order = [armada, experimental, stable];
+  assert.equal(defaultWindowsCompatTool([tool(stable), tool(experimental), tool(armada)], order), armada);
+  assert.equal(defaultWindowsCompatTool([tool(stable), tool(experimental)], order), experimental);
+  assert.equal(defaultWindowsCompatTool([tool(stable)], order), stable);
 });

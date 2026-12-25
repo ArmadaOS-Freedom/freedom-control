@@ -33,6 +33,8 @@ let windowsCompatTool = "";
 let windowsCompatDefaults: string[] = [];
 let autoApplyCompat = true;
 const handledAppids = new Set<string>();
+// Steam can report a missing tool as unbound, even during a download event.
+let savedPins = new Set<string>();
 let protonToolsCache: CompatTool[] = [];
 let protonToolsCachedAt = 0;
 let protonToolsRequest: Promise<CompatTool[]> | null = null;
@@ -67,8 +69,10 @@ export function configureCompatPolicy(
   autoApply: boolean,
   appids: string[],
   defaults: string[] = [],
+  pinnedAppids: string[] = [],
 ): void {
   setWindowsCompatTool(toolName);
+  savedPins = new Set(pinnedAppids);
   windowsCompatDefaults = defaults.map(String).filter(Boolean);
   autoApplyCompat = autoApply;
   handledAppids.clear();
@@ -367,7 +371,7 @@ async function applyWindowsCompatDefault(appid: string): Promise<boolean> {
   const type = await resolveOverviewType(appid);
   if (type === null) return false;
   if (!isManagedType(type)) return true;
-  if (handledAppids.has(appid)) return true;
+  if (handledAppids.has(appid) || savedPins.has(appid)) return true;
   const details = await resolveSettledCompatDetails(appid);
   if (!details) return false;
   if (!autoApplyCompat || windowsCompatTool === FOLLOW_STEAM_COMPAT || Number(details.nCompatToolPriority || 0) >= 250) {
@@ -531,7 +535,20 @@ export async function resolveProfileAppids(appids: string[]): Promise<string[]> 
 }
 
 // Manifests include tools/runtimes, so type-check each; cold overviews are retried across rounds, not dropped.
-export async function sweepInstalledGames(games: Array<{ appid: string; nonSteam?: boolean }>): Promise<void> {
+export async function sweepInstalledGames(
+  games: Array<{ appid: string; nonSteam?: boolean }>,
+  previousDefault?: string,
+): Promise<string | undefined> {
+  let changedDefault: string | undefined;
+  if (previousDefault !== undefined && autoApplyCompat && !windowsCompatTool) {
+    const next = await effectiveWindowsCompatTool();
+    if (next && next !== previousDefault) {
+      // A prior sweep is not a pin. Recheck Steam's live priority rather than
+      // migrating every pin whose name happens to match the old default.
+      handledAppids.clear();
+      changedDefault = next;
+    }
+  }
   const steamAppids = games.filter((game) => !game.nonSteam).map((game) => String(game.appid));
   const installed = new Set(steamAppids);
   for (const appid of handledAppids) {
@@ -553,6 +570,7 @@ export async function sweepInstalledGames(games: Array<{ appid: string; nonSteam
     await Promise.all(Array.from({ length: Math.min(10, pending.length) }, worker));
     pending = unresolved;
   }
+  return changedDefault;
 }
 
 export function registerDownloadWatcher(onHandledChange: () => void): () => void {
