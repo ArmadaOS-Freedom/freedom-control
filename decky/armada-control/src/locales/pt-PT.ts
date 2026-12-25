@@ -218,6 +218,8 @@ export const ptPT = {
   "compatibility.tool": "Ferramenta de compatibilidade",
   "compatibility.fexPreset": "Predefinições do FEX",
   "compatibility.turnipStable": "Estável",
+  "compatibility.vulkanDriver": "Controlador Vulkan",
+  "compatibility.chromaVkNote": "Controlador ARM64 experimental testado no Y700 de 4.ª geração (Adreno 830). O carregamento direto do Vulkan em x86 continua a usar o controlador estável.",
   "compatibility.turnipBuiltinNote": "Ferramentas ARM64 e x86",
   "compatibility.turnipUserNote": "Apenas ferramentas ARM64",
   "common.advanced": "AVANÇADO",
