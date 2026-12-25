@@ -218,6 +218,8 @@ export const zhCN = {
   "compatibility.tool": "兼容性工具",
   "compatibility.fexPreset": "FEX 预设",
   "compatibility.turnipStable": "稳定版",
+  "compatibility.vulkanDriver": "Vulkan 驱动",
+  "compatibility.chromaVkNote": "实验性 ARM64 驱动，已在 Y700 四代（Adreno 830）上验证。x86 程序直接加载 Vulkan 驱动时仍使用稳定版。",
   "compatibility.turnipBuiltinNote": "ARM64 和 x86 兼容性工具",
   "compatibility.turnipUserNote": "仅 ARM64 兼容性工具",
   "common.advanced": "高级设置",

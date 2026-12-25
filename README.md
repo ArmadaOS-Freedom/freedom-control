@@ -14,6 +14,7 @@ The current snapshot provides:
 
 - **Game Mode display orientation**: override the native direction, rotate left or right by 90 degrees, or rotate by 180 degrees, with touch coordinates following the display. The control appears in System above Steam UI power saving. Save the choice, then select Apply Orientation and confirm to restart the entire Game Mode session. Turning the override off follows the device default. Matching ArmadaOS Freedom system components are required.
 - **Per-game and global controls** for compatibility and performance settings, so a title can inherit the global configuration or override it individually.
+- **Vulkan driver selection** under Advanced → Drivers, with global defaults and per-game overrides. With compatible ArmadaOS Freedom system components, an installed ChromaVK package appears with its version. ChromaVK is experimental on the Y700 Gen 4 (Adreno 830). FEX can forward x86 Vulkan calls to this ARM64 driver, while direct x86 driver loading uses Stable. Relaunch the game after changing the driver.
 - **Layered configuration** for shared, SoC-specific, and user profiles. Profile values can be defined once for all devices, refined per SoC, and overridden by the user.
 - **Initial Lenovo Legion Tab Y700 Gen 5 (TB323FU, SM8850) support**, including an initial device/SoC profile with CPU frequency caps and core metadata.
 - **CPU governor labels** in the interface, so the selected governor is shown with a readable name rather than only its kernel identifier.

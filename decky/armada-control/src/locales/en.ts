@@ -216,6 +216,8 @@ export const en = {
   "compatibility.tool": "Compatibility Tool",
   "compatibility.fexPreset": "FEX Preset",
   "compatibility.turnipStable": "Stable",
+  "compatibility.vulkanDriver": "Vulkan driver",
+  "compatibility.chromaVkNote": "Experimental ARM64 driver tested on Y700 Gen 4 (Adreno 830). FEX can forward x86 Vulkan to this ARM64 driver. Direct x86 driver loading still uses Stable.",
   "compatibility.turnipBuiltinNote": "ARM64 and x86 compatibility tools",
   "compatibility.turnipUserNote": "ARM64 compatibility tools only",
   "common.advanced": "ADVANCED",
