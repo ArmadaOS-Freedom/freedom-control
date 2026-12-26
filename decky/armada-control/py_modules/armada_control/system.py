@@ -21,8 +21,9 @@ SLEEP_MODE_LABELS = {
     "fake": "Fake",
 }
 DESKTOP_MODE_LABELS = {
+    "desktop": "Plasma Desktop",
     "mobile": "Plasma Mobile",
-    "desktop": "Plasma Desktop"
+    "denial": "Denial Mobile",
 }
 POWER_DBUS_ADDRESS = ("org.armada.Power", "/org/armada/Power", "org.armada.Power1")
 FAN_MODE_COMMAND = [
@@ -245,12 +246,17 @@ def set_bottom_screen_brightness(brightness):
     return int(call("set_bottom_screen_brightness", brightness=brightness).get("brightness", 0))
 
 
-def desktop_mode() -> str:
+def desktop_mode_info():
     try:
-        value = str(call("get_desktop_mode").get("value", ""))
+        return call("get_desktop_mode")
     except Exception:
-        return "desktop"
+        return {}
 
+
+def desktop_mode(info=None) -> str:
+    if info is None:
+        info = desktop_mode_info()
+    value = str(info.get("value", ""))
     return value if value in DESKTOP_MODE_LABELS else "desktop"
 
 
@@ -259,9 +265,12 @@ def set_desktop_mode(value: str) -> str:
         call("set_desktop_mode", value=str(value)).get("value")
     )
 
-def desktop_modes():
-    modes = ["desktop", "mobile"]
-    return [{"data": mode, "label": DESKTOP_MODE_LABELS[mode]} for mode in modes]
+def desktop_modes(info=None):
+    if info is None:
+        info = desktop_mode_info()
+    modes = info.get("modes", ["desktop", "mobile"])
+    return [{"data": mode, "label": label} for mode, label in DESKTOP_MODE_LABELS.items()
+            if mode in modes]
 
 def sleep_modes():
     advertised = {word.strip("[]") for word in read_text(MEM_SLEEP_PATH).split()}
