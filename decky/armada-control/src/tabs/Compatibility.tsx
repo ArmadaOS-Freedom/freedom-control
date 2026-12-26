@@ -990,7 +990,7 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
         {showDrivers && turnipDrivers.length > 1 ? (
           <div className="armada-advanced-group">
             <SelectEdit label="Turnip" value={turnipValue} options={turnipOptions} onChange={(id: any) => patchSettings({ turnipDriver: String(id) || undefined })} />
-            {turnipValue ? <div className="armada-compat-note">{t(turnipValue.startsWith("user:") ? "compatibility.turnipUserNote" : "compatibility.turnipBuiltinNote")}</div> : null}
+            {turnipValue ? <div className="armada-compat-note">{t(turnipValue === "armada-experimental" || turnipValue.startsWith("user:") ? "compatibility.turnipUserNote" : "compatibility.turnipBuiltinNote")}</div> : null}
           </div>
         ) : null}
       </PanelSection>

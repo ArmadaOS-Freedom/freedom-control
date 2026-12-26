@@ -94,22 +94,15 @@ export default definePlugin(() => {
       }
       const explicitTool = config.tweaks?.global?.windowsCompatTool;
       const autoApply = handled.loaded && config.tweaks?.global?.autoApplyCompat !== false;
-      const pins = autoApply ? await getCompatMappedAppids(null).catch(() => null) : [];
-      if (cancelled) return;
-      configureCompatPolicy(
-        explicitTool,
-        autoApply && pins !== null,
-        handled.state.appids,
-        config.protonDefaults,
-        pins ?? [],
-      );
-      const persist = handled.loaded && pins !== null ? persistHandledGames : () => {};
-      unregisterDownloadWatcher = registerDownloadWatcher(persist, () => getCompatMappedAppids(null));
+      configureCompatPolicy(explicitTool, autoApply, handled.state.appids, config.protonDefaults);
+      const persist = handled.loaded ? persistHandledGames : () => {};
+      const readPins = () => getCompatMappedAppids(null);
+      unregisterDownloadWatcher = registerDownloadWatcher(persist, readPins);
       window.setTimeout(() => {
         void (async () => {
           if (cancelled) return;
-          const changedDefault = await sweepInstalledGames(games, handled.state.protonDefault);
-          if (cancelled || !handled.loaded || pins === null) return;
+          const changedDefault = await sweepInstalledGames(games, handled.state.protonDefault, readPins, () => !cancelled);
+          if (cancelled || !handled.loaded) return;
           await saveCompatApplied(handledGameAppids(), changedDefault ?? null);
         })().catch(() => {});
       }, 3000);
@@ -120,6 +113,7 @@ export default definePlugin(() => {
     content: <Content />,
     onDismount() {
       cancelled = true;
+      configureCompatPolicy(undefined, false, []);
       // Best-effort only; backend unload owns the authoritative restore.
       restoreHomePower().catch((error) => {
         console.warn("[armada-control] home power restore failed", error);

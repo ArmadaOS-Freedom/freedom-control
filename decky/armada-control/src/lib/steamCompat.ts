@@ -33,8 +33,12 @@ let windowsCompatTool = "";
 let windowsCompatDefaults: string[] = [];
 let autoApplyCompat = true;
 const handledAppids = new Set<string>();
-// Steam can report a missing tool as unbound, even during a download event.
-let savedPins = new Set<string>();
+// Steam can report a missing tool as unbound. Automatic writes use the pins
+// read for their current startup scan or download batch.
+let savedPins: ReadonlySet<string> = new Set();
+let pinsTrusted = true;
+let pinRead: Promise<boolean> | null = null;
+let policyGeneration = 0;
 let protonToolsCache: CompatTool[] = [];
 let protonToolsCachedAt = 0;
 let protonToolsRequest: Promise<CompatTool[]> | null = null;
@@ -73,6 +77,9 @@ export function configureCompatPolicy(
 ): void {
   setWindowsCompatTool(toolName);
   savedPins = new Set(pinnedAppids);
+  pinsTrusted = true;
+  pinRead = null;
+  ++policyGeneration;
   windowsCompatDefaults = defaults.map(String).filter(Boolean);
   autoApplyCompat = autoApply;
   handledAppids.clear();
@@ -80,6 +87,30 @@ export function configureCompatPolicy(
     const id = String(appid);
     if (/^\d+$/.test(id)) handledAppids.add(id);
   }
+}
+
+async function refreshSavedPins(readPins: () => Promise<string[]>): Promise<boolean> {
+  if (!autoApplyCompat || windowsCompatTool === FOLLOW_STEAM_COMPAT) return true;
+  if (!pinRead) {
+    const generation = policyGeneration;
+    const request = Promise.resolve().then(readPins).then((ids) => {
+      if (generation !== policyGeneration) return false;
+      const next = new Set(ids);
+      for (const appid of savedPins) {
+        if (!next.has(appid)) handledAppids.delete(appid);
+      }
+      savedPins = next;
+      pinsTrusted = true;
+      return true;
+    }, () => {
+      if (generation === policyGeneration) pinsTrusted = false;
+      return false;
+    }).finally(() => {
+      if (pinRead === request) pinRead = null;
+    });
+    pinRead = request;
+  }
+  return pinRead;
 }
 
 export function setAutoApplyCompat(enabled: boolean): void {
@@ -301,7 +332,9 @@ async function clearCompatToolAndResolveRoute(appid: string): Promise<CompatRout
   return resolveCompatRoute(String(details.strCompatToolName || ""));
 }
 
-async function applyCompatDefaultForRoute(appid: string, route: CompatRoute | null): Promise<boolean> {
+async function applyCompatDefaultForRoute(appid: string, route: CompatRoute | null,
+                                         canApply = () => true): Promise<boolean> {
+  if (!canApply()) return true;
   if (windowsCompatTool === FOLLOW_STEAM_COMPAT) return repinToTool(appid, "");
   if (route === null) return false;
   if (route === "linux") {
@@ -309,7 +342,8 @@ async function applyCompatDefaultForRoute(appid: string, route: CompatRoute | nu
     return true;
   }
   const tool = await effectiveWindowsCompatTool();
-  if (!tool) return false;
+  if (!canApply()) return true;
+  if (!tool || tool === FOLLOW_STEAM_COMPAT) return false;
   const waiter = waitForAppDetails(
     appid,
     (details) => Number(details.nCompatToolPriority || 0) >= 250
@@ -367,34 +401,42 @@ export async function resetLaunchOptionsForGame(appid: string, attempts = 3): Pr
   return false;
 }
 
-async function applyWindowsCompatDefault(appid: string): Promise<boolean> {
+async function applyWindowsCompatDefault(appid: string, active: () => boolean): Promise<boolean> {
+  const generation = policyGeneration;
   const type = await resolveOverviewType(appid);
+  if (!active() || generation !== policyGeneration) return true;
   if (type === null) return false;
   if (!isManagedType(type)) return true;
   if (handledAppids.has(appid) || savedPins.has(appid)) return true;
   const details = await resolveSettledCompatDetails(appid);
+  if (!active() || generation !== policyGeneration) return true;
   if (!details) return false;
   if (!autoApplyCompat || windowsCompatTool === FOLLOW_STEAM_COMPAT || Number(details.nCompatToolPriority || 0) >= 250) {
     markCompatHandled(appid);
     return true;
   }
   const route = await resolveCompatRoute(String(details.strCompatToolName || ""));
-  if (savedPins.has(appid)) return true; // A download batch may have refreshed the pins while Steam settled.
-  return applyCompatDefaultForRoute(appid, route);
+  const canApply = () => active() && generation === policyGeneration && autoApplyCompat && windowsCompatTool !== FOLLOW_STEAM_COMPAT
+    && pinsTrusted && !savedPins.has(appid) && !handledAppids.has(appid)
+    && Number(appDetails(appid)?.nCompatToolPriority || 0) < 250;
+  return applyCompatDefaultForRoute(appid, route, canApply);
 }
 
-async function applyGamePolicy(appid: string, nonSteam = false, pinsKnown = true): Promise<boolean> {
+async function applyGamePolicy(appid: string, nonSteam = false, pinsKnown = true,
+                               active = () => true): Promise<boolean> {
+  if (!active()) return true;
   const wrapped = await applyLaunchWrapperToGame(appid, nonSteam);
-  if (nonSteam || !pinsKnown) return wrapped;
-  const compat = await applyWindowsCompatDefault(appid);
+  if (nonSteam || !pinsKnown || !active()) return wrapped;
+  const compat = await applyWindowsCompatDefault(appid, active);
   return wrapped && compat;
 }
 
-async function applyGamePolicyWithRetries(appid: string, onHandledChange: () => void, pinsKnown: boolean): Promise<void> {
+async function applyGamePolicyWithRetries(appid: string, onHandledChange: () => void, pinsKnown: boolean,
+                                          active: () => boolean): Promise<void> {
   const wasHandled = handledAppids.has(appid);
-  for (let attempt = 0; attempt < 6; attempt++) {
-    if (await applyGamePolicy(appid, false, pinsKnown)) {
-      if (handledAppids.has(appid) !== wasHandled) onHandledChange();
+  for (let attempt = 0; attempt < 6 && active(); attempt++) {
+    if (await applyGamePolicy(appid, false, pinsKnown, active)) {
+      if (active() && handledAppids.has(appid) !== wasHandled) onHandledChange();
       return;
     }
     await delay(5000);
@@ -539,10 +581,15 @@ export async function resolveProfileAppids(appids: string[]): Promise<string[]> 
 export async function sweepInstalledGames(
   games: Array<{ appid: string; nonSteam?: boolean }>,
   previousDefault?: string,
+  readPins?: () => Promise<string[]>,
+  active = () => true,
 ): Promise<string | undefined> {
+  const pinsKnown = !readPins || await refreshSavedPins(readPins);
+  if (!active()) return undefined;
   let changedDefault: string | undefined;
-  if (previousDefault !== undefined && autoApplyCompat && !windowsCompatTool) {
+  if (pinsKnown && previousDefault !== undefined && autoApplyCompat && !windowsCompatTool) {
     const next = await effectiveWindowsCompatTool();
+    if (!active()) return undefined;
     if (next && next !== previousDefault) {
       // A prior sweep is not a pin. Recheck Steam's live priority rather than
       // migrating every pin whose name happens to match the old default.
@@ -563,15 +610,15 @@ export async function sweepInstalledGames(
     const unresolved: typeof pending = [];
     let next = 0;
     const worker = async () => {
-      while (next < pending.length) {
+      while (active() && next < pending.length) {
         const game = pending[next++];
-        if (!(await applyGamePolicy(game.appid, game.nonSteam))) unresolved.push(game);
+        if (!(await applyGamePolicy(game.appid, game.nonSteam, pinsKnown, active))) unresolved.push(game);
       }
     };
     await Promise.all(Array.from({ length: Math.min(10, pending.length) }, worker));
     pending = unresolved;
   }
-  return changedDefault;
+  return active() && pinsTrusted ? changedDefault : undefined;
 }
 
 export function registerDownloadWatcher(onHandledChange: () => void, readPins: () => Promise<string[]>): () => void {
@@ -585,24 +632,10 @@ export function registerDownloadWatcher(onHandledChange: () => void, readPins: (
     timer = undefined;
     if (disposed || reading || !pending.size) return;
     reading = true;
-    let pins: Set<string> | null = savedPins;
-    if (autoApplyCompat && windowsCompatTool !== FOLLOW_STEAM_COMPAT) {
-      try {
-        pins = new Set(await readPins());
-      } catch (error) {
-        pins = null;
-      }
-    }
+    const pinsKnown = await refreshSavedPins(readPins);
     reading = false;
     if (disposed) return;
-    if (pins) {
-      // A previous sweep may have marked a game that Steam has since unpinned.
-      for (const appid of savedPins) {
-        if (!pins.has(appid)) handledAppids.delete(appid);
-      }
-      savedPins = pins;
-    }
-    for (const appid of pending) void applyGamePolicyWithRetries(appid, onHandledChange, pins !== null);
+    for (const appid of pending) void applyGamePolicyWithRetries(appid, onHandledChange, pinsKnown, () => !disposed);
     pending.clear();
   };
   // Each queue item is { remote_client_id, item_data: [{ appid, ... }] } - the

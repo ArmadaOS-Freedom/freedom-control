@@ -123,6 +123,46 @@ test("a failed pin lookup still sets launch options but does not guess a Proton 
   assert.deepEqual(launchWrites, [1]);
 });
 
+test("startup sweep refreshes both newly saved and removed pins before choosing a default", async () => {
+  const armada = "armada-proton";
+  const { api, game, writes } = setup([stable, armada]);
+  const games = [game(1), game(2)];
+  api.configureCompatPolicy(undefined, true, ["1"], [armada], ["1"]);
+  await api.sweepInstalledGames(games, armada, async () => ["2"]);
+  assert.deepEqual(writes, [[1, armada]]);
+});
+
+test("startup scan preserves pins when the read fails and can recover on download", async () => {
+  const { api, game, writes, launchWrites, download } = setup();
+  const games = [game(1)];
+  api.configureCompatPolicy(undefined, true, ["1"], [experimental], ["1"]);
+  const changed = await api.sweepInstalledGames(games, "armada-proton", async () => { throw new Error("cannot load pins"); });
+  assert.equal(changed, undefined);
+  assert.deepEqual(writes, []);
+  assert.deepEqual(launchWrites, [1]);
+  api.registerDownloadWatcher(() => {}, async () => []);
+  await download(1);
+  assert.deepEqual(writes, [[1, experimental]]);
+});
+
+test("overlapping startup and download refreshes preserve a newly saved pin", async () => {
+  const { api, game, download, writes } = setup();
+  const games = [game(1)];
+  api.configureCompatPolicy(undefined, true, [], [experimental]);
+  let finish!: (ids: string[]) => void;
+  const reply = new Promise<string[]>((resolve) => { finish = resolve; });
+  let reads = 0;
+  const readPins = () => { reads++; return reply; };
+  api.registerDownloadWatcher(() => {}, readPins);
+  const scan = api.sweepInstalledGames(games, "", readPins);
+  const batch = download(1);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reads, 1);
+  finish(["1"]);
+  await Promise.all([scan, batch]);
+  assert.deepEqual(writes, []);
+});
+
 test("factory defaults respect explicit preferences, disabled automation and unavailable tools", async () => {
   const followSteam = setup().api.FOLLOW_STEAM_COMPAT;
   for (const [choice, enabled, expected] of [[undefined, true, experimental], [stable, true, stable],
