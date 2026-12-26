@@ -114,6 +114,7 @@ class ConfigTestCase(unittest.TestCase):
             "swipe_gestures_in_game_enabled": False,
             "mtp_enabled": True,
             "desktop_mode": "desktop",
+            "desktop_mode_info": {"value": "desktop", "modes": ["desktop", "mobile"]},
             "desktop_modes": [],
             "sleep_modes": [],
         }
