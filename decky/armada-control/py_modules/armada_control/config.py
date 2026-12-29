@@ -12,6 +12,7 @@ from .system import (
     os_version,
     perf_info,
     desktop_mode,
+    desktop_mode_info,
     desktop_modes,
     sleep_modes,
     ssh_enabled,
@@ -73,6 +74,7 @@ def build_experimental_config(env=None):
     env = device_env() if env is None else env
     secondary_brightness = bottom_screen_brightness()
     usb_network = usb_network_state()
+    desktop = desktop_mode_info()
     return {
         "bottomScreenSupported": bool(
             env.get("ARMADA_SECONDARY_CONNECTOR") and env.get("ARMADA_SECONDARY_TOUCHSCREEN")
@@ -87,8 +89,8 @@ def build_experimental_config(env=None):
         "usbNetworkEnabled": usb_network["enabled"],
         "usbNetworkSupported": usb_network["supported"],
         "usbNetworkPaused": usb_network.get("paused", False),
-        "desktopMode": desktop_mode(),
-        "desktopModes": desktop_modes(),
+        "desktopMode": desktop_mode(desktop),
+        "desktopModes": desktop_modes(desktop),
         "sleepMode": env.get("ARMADA_SUSPEND_MODE", "s2idle"),
         "sleepModes": sleep_modes(),
     }
