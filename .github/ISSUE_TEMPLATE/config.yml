@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: "通用求助和讨论 / Questions and discussions"
+    url: https://github.com/ArmadaOS-Freedom/armadaos-freedom/discussions
+    about: "通用使用问题、经验和早期设计讨论。 General questions, tips and early design ideas."
   - name: "项目说明 / Documentation"
     url: https://github.com/ArmadaOS-Freedom/freedom-control/blob/main/README.zh-CN.md
     about: "插件功能与支持的设备。Plugin features and supported devices."

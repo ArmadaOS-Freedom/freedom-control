@@ -23,7 +23,9 @@ body:
     id: description
     attributes:
       label: 问题描述 / Problem
-      description: 哪个设置或页面出错、复现步骤，可附截图或日志。Which setting or page misbehaves and how to reproduce; attach screenshots or logs if available.
+      description: >-
+        写明出错的设置或页面、复现方式、预期和实际结果。可附已移除设备标识、私有路径和凭据的截图或日志。
+        Include the setting or page, reproduction steps, expected and actual results. Screenshots and logs are welcome after removing device identifiers, private paths and credentials.
     validations:
       required: true
 
@@ -31,6 +33,8 @@ body:
     id: ai-disclosure
     attributes:
       label: AI 使用情况 / AI usage
-      description: 工具＋模型名称；未使用填“未使用”。Tool + model name, or None.
+      description: >-
+        填写工具和已知模型。没有使用时注明未使用，模型未知时注明未知。
+        List the tools and known models. Say if no AI was used or if the model is unknown.
     validations:
       required: true
