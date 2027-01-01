@@ -95,7 +95,7 @@ In **Game Settings**, open **Edit Default Settings** or a game profile, then cho
 
 ## Development
 
-Before submitting changes, read the [organization contribution guide](https://github.com/ArmadaOS-Freedom/.github/blob/main/CONTRIBUTING.md) and [this repository’s review and verification instructions](AGENTS.md).
+Before submitting changes, read the [ArmadaOS Freedom contribution guide](https://github.com/ArmadaOS-Freedom/armadaos-freedom/blob/main/CONTRIBUTING.md) and [this repository’s review and verification instructions](AGENTS.md).
 
 Use Node.js 22.23.3 or Node.js 24 for development. From the repository root:
 

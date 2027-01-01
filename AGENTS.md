@@ -1,6 +1,6 @@
 # Freedom Control contributor instructions
 
-Read the [organization contribution guide](https://github.com/ArmadaOS-Freedom/.github/blob/main/CONTRIBUTING.md). Report concrete problems in this repository’s Issues. Use [ArmadaOS Freedom Discussions](https://github.com/ArmadaOS-Freedom/armadaos-freedom/discussions) for general questions and early ideas. Link related issues in PRs using this repository’s existing format.
+Read the [ArmadaOS Freedom contribution guide](https://github.com/ArmadaOS-Freedom/armadaos-freedom/blob/main/CONTRIBUTING.md). Report concrete problems in this repository’s Issues. Use [ArmadaOS Freedom Discussions](https://github.com/ArmadaOS-Freedom/armadaos-freedom/discussions) for general questions and early ideas. Link related issues in PRs using this repository’s existing format.
 
 ## Before handoff
 
@@ -18,7 +18,8 @@ Inspect the complete diff, new files and public material before handing work to 
 ## Repository layout
 
 - Keep the React and Python plugin code in `decky/armada-control/`. Preserve the plugin and Python package names used by Armada integration.
-- Keep companion host services and installed configuration in `system_files/` at their target paths. Use `tests/` for host regressions and `decky/armada-control/tests/` for plugin tests. Keep upstream credit and bundled notices.
+- Keep companion host services and installed configuration in `system_files/` at their target paths. Use the root `tests/` for host regressions. Keep upstream credit and bundled notices.
+- Under `decky/armada-control/`, put TypeScript tests in `test/*.test.ts`, touch tests in `touch_tests/` for pytest, and Python unit tests in `tests/test_*.py`. `npm test` runs the TypeScript tests and invokes the `.mjs` checks registered in `package.json`. Register new `.mjs` checks there and include them in `npm test`.
 
 ## Verification
 

@@ -95,7 +95,7 @@ Freedom Control 是面向既有 ArmadaOS 或 ArmadaOS Freedom 安装的插件，
 
 ## 开发
 
-提交改动前请阅读[组织贡献指南](https://github.com/ArmadaOS-Freedom/.github/blob/main/CONTRIBUTING.zh-CN.md)和[本仓自审与验证指引](AGENTS.md)。
+提交改动前请阅读[ArmadaOS Freedom 贡献指南](https://github.com/ArmadaOS-Freedom/armadaos-freedom/blob/main/CONTRIBUTING.zh-CN.md)和[本仓自审与验证指引](AGENTS.md)。
 
 开发环境使用 Node.js 22.23.3 或 Node.js 24。在仓库根目录执行：
 
