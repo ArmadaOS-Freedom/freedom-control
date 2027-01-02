@@ -218,6 +218,8 @@ export const ptBR = {
   "compatibility.tool": "Ferramenta de compatibilidade",
   "compatibility.fexPreset": "Predefinições do FEX",
   "compatibility.turnipStable": "Estável",
+  "compatibility.vulkanDriver": "Driver Vulkan",
+  "compatibility.chromaVkNote": "Driver ARM64 experimental testado no Y700 de 4ª geração (Adreno 830). O carregamento direto do Vulkan em x86 ainda usa o driver estável.",
   "compatibility.turnipBuiltinNote": "Ferramentas ARM64 e x86",
   "compatibility.turnipUserNote": "Apenas ferramentas ARM64",
   "common.advanced": "AVANÇADO",

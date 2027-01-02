@@ -21,6 +21,7 @@ async function setup(options: {
   slowWrite?: (value: string) => Promise<void>;
   savedTool?: string;
   nativeTool?: string;
+  drivers?: { id: string; label: string; version: string }[];
 } = {}) {
   const games = [{ appid: "7", name: "First game" }, { appid: "8", name: "Second game" }];
   const stored = new Map([[7, "Default"], [8, "Default"]]);
@@ -92,7 +93,7 @@ async function setup(options: {
     game: null, installedGames: games, tweaks: { global: {}, games: options.savedTool ? {
       7: { name: "First game", steamCompatTool: options.savedTool, env: { CUSTOM: "1" } },
     } : {} },
-    fexProfiles: { default: { label: "Default", config: {} } }, perf: {}, turnipDrivers: [], envPresets: [],
+    fexProfiles: { default: { label: "Default", config: {} } }, perf: {}, turnipDrivers: options.drivers ?? [], envPresets: [],
   };
   const library = { value: games, error: null, loading: false, refresh: noop };
   const onBackChange = () => {};
@@ -114,6 +115,7 @@ async function setup(options: {
     publishTool: (value: string) => settle(() => { nativeTool = value; notifyDetails(); }),
     tool: () => nodes("SelectEdit").find((node: any) => node.props.label === "compatibility.tool")?.props.value,
     gameSettings: () => configSnapshot.tweaks.games[7],
+    globalSettings: () => configSnapshot.tweaks.global,
     refresh: () => settle(() => { intervals.forEach(callback => callback()); }),
     defaults: () => settle(() => { button("gameSettings.editDefaults").props.onClick(); }),
     open: (appid = "7") => settle(() => { nodes("SelectEdit")[0].props.onChange(appid); }),
@@ -127,6 +129,36 @@ async function setup(options: {
     close: () => settle(() => { tree.unmount(); }),
   };
 }
+
+test("ChromaVK can be selected globally and inherited or overridden per game", async t => {
+  const app = await setup({ drivers: [
+    { id: "stable", label: "Stable", version: "26.3.1" },
+    { id: "user:chromavk", label: "ChromaVK", version: "27.0.0-devel" },
+  ] });
+  t.after(app.close);
+  const picker = () => app.nodes("SelectEdit").find((node: any) => node.props.label === "compatibility.vulkanDriver");
+  const choose = (id: string) => app.settle(() => picker().props.onChange(id));
+  const showsChromaNote = () => app.nodes("div").some((node: any) => node.props.children === "compatibility.chromaVkNote");
+  await app.defaults();
+  await app.settle(() => app.button("compatibility.drivers").props.onClick());
+  assert.ok(picker().props.options.some((option: any) =>
+    option.data === "user:chromavk" && option.label === "ChromaVK (27.0.0-devel)"));
+  await choose("user:chromavk");
+  assert.equal(app.globalSettings().turnipDriver, "user:chromavk");
+  assert.ok(showsChromaNote());
+  await app.back();
+  await app.open();
+  if (!picker()) await app.settle(() => app.button("compatibility.drivers").props.onClick());
+  assert.equal(picker().props.value, "");
+  assert.ok(showsChromaNote());
+  await choose("stable");
+  assert.equal(app.gameSettings().turnipDriver, "stable");
+  assert.ok(!showsChromaNote());
+  await choose("");
+  assert.equal(app.gameSettings().turnipDriver, undefined);
+  assert.equal(app.globalSettings().turnipDriver, "user:chromavk");
+  assert.ok(showsChromaNote());
+});
 
 test("game resolution stays locked until its initial read completes", async t => {
   const read = deferred<string>();

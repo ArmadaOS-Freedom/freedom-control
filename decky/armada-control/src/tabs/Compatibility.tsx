@@ -798,6 +798,8 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
   const knownTurnip = (id: unknown) => turnipDrivers.some((driver) => driver.id === id);
   // A saved driver that is no longer installed launches on Stable, so show Stable.
   const turnipValue = knownTurnip(ownTurnip) ? String(ownTurnip) : editingDefault || ownTurnip ? "stable" : "";
+  const effectiveTurnip = turnipValue || tweaks.global.turnipDriver;
+  const usesChromaVk = effectiveTurnip === "user:chromavk" && knownTurnip(effectiveTurnip);
   const thunks: Record<string, boolean> = values.thunks || {};
   const setThunk = (module: string, on: boolean) => patchSettings({ thunks: { ...thunks, [module]: on } });
 
@@ -1145,8 +1147,10 @@ export function Compatibility({ config, setConfig, flushTweaks, library, onBackC
         ) : null}
         {showDrivers && turnipDrivers.length > 1 ? (
           <div className="armada-advanced-group">
-            <SelectEdit label="Turnip" value={turnipValue} options={turnipOptions} onChange={(id: any) => patchSettings({ turnipDriver: String(id) || undefined })} />
-            {turnipValue ? <div className="armada-compat-note">{t(turnipValue.startsWith("user:") ? "compatibility.turnipUserNote" : "compatibility.turnipBuiltinNote")}</div> : null}
+            <SelectEdit label={t("compatibility.vulkanDriver")} value={turnipValue} options={turnipOptions} onChange={(id: any) => patchSettings({ turnipDriver: String(id) || undefined })} />
+            {usesChromaVk || turnipValue ? (
+              <div className="armada-compat-note">{t(usesChromaVk ? "compatibility.chromaVkNote" : turnipValue.startsWith("user:") ? "compatibility.turnipUserNote" : "compatibility.turnipBuiltinNote")}</div>
+            ) : null}
           </div>
         ) : null}
       </PanelSection>
